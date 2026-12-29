@@ -963,7 +963,7 @@ def sinh(tensor: "Tensor") -> "Tensor":
 class Reshape(UnaryOp):
     def forward(self, newshape, order="C"):
         return Tensor(
-            np.reshape(self.get_value(), newshape=newshape, order=order),
+            np.reshape(self.get_value(), newshape, order=order),
             dtype=self.tensor.dtype,
             is_leaf=False,
             parents=self.parents,

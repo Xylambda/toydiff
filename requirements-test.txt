@@ -1,2 +1,0 @@
-pytest
-torch==1.13.1
