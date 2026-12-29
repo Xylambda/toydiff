@@ -1,74 +1,94 @@
-"""
-Collection of optimizers.
-"""
-from abc import abstractmethod
+"""Optimizers with independent state for each registered parameter."""
 
-from toydiff.nn.blocks import Module
+import numpy as np
+
+from toydiff.exceptions import GradientShapeError
 
 __all__ = ["Optimizer", "SGD"]
 
 
 class Optimizer:
-    """Base class to implement optimizers.
+    """Base class for optimizers operating on a module's parameters."""
 
-    Subclasses must override 'step' method with the proper algorithm to update
-    the parameters.
+    def __init__(self, model, lr):
+        """Keep the model and validate a nonnegative learning rate."""
 
-    Parameters
-    ----------
-    model : iterable
-        Model to optimize.
-    lr : float
-        Learning rate.
-    """
+        if not lr >= 0:
+            raise ValueError("Learning rate must be nonnegative")
 
-    __slots__ = ["model", "lr"]
-
-    def __init__(self, model: Module, lr: float):
         self.model = model
         self.lr = lr
 
-    @abstractmethod
-    def step(self) -> None:
-        raise NotImplementedError("Subclasses must override this method")
+    def step(self):
+        """Require subclasses to implement a parameter update."""
+        raise NotImplementedError("Subclasses must implement step")
 
-    def zero_grad(self, criterion="none") -> None:
-        for parameter in self.model.parameters():
-            parameter.zero_grad(criterion)
+    def zero_grad(self, criterion="none"):
+        """Clear gradients for every registered model parameter."""
+        self.model.zero_grad(criterion)
 
 
 class SGD(Optimizer):
-    """Stochastic gradient descent algorithm.
-
-    The parameter `beta` is not None by default, which means the algorithm
-    applies momentum.
+    """Stochastic gradient descent with optional per-parameter momentum.
 
     Parameters
     ----------
-    model : iterable
-        Model to optimize.
-    lr : float
-        Learning rate.
-    beta : float, optional, default: 0.9
+    model : Module
+        Model whose registered parameters should be updated.
+    lr : float, optional
+        Nonnegative learning rate.
+    beta : float or None, optional
+        Nonnegative momentum coefficient; None and zero disable momentum.
+
+    Notes
+    -----
+    For parameter theta and gradient g_t, momentum follows
+    v_t = beta * v_(t-1) + g_t, starting from a zero buffer.
+    The update is theta_t = theta_(t-1) - lr * v_t.
+    Each parameter has its own persistent buffer. With beta=None or zero,
+    the update reduces to ordinary gradient descent: theta -= lr * g_t.
+    Parameters without gradients are left unchanged.
     """
 
-    __slots__ = ["beta"]
+    def __init__(self, model, lr=3e-4, beta=0.9):
+        """Initialize independent momentum buffers for the model's parameters."""
+        super().__init__(model, lr)
 
-    def __init__(self, model, lr: float = 3e-4, beta: float = 0.9):
-        super().__init__(model=model, lr=lr)
+        if beta is not None and not beta >= 0:
+            raise ValueError("Momentum must be nonnegative")
+
         self.beta = beta
+        self._momentum = {}
 
-    def step(self) -> None:
-        momentum = 0
-        beta = self.beta
-        lr = self.lr
+    def step(self):
+        """Update parameters with gradients, retaining momentum between calls."""
+
         for parameter in self.model.parameters():
-            new_dir = parameter.gradient.value * lr
-            if beta is not None:
-                new_dir = new_dir - beta * momentum
+            if parameter.gradient is None:
+                continue
 
-            parameter.value = parameter.value - new_dir
-            momentum = new_dir
+            gradient = parameter.gradient.numpy()
 
-    def __repr__(self) -> str:
+            if gradient.shape != parameter.shape:
+                raise GradientShapeError(
+                    "Gradient shape does not match parameter"
+                )
+
+            direction = gradient
+
+            if self.beta is not None and self.beta != 0:
+                previous = self._momentum.get(parameter)
+                direction = (
+                    gradient.copy()
+                    if previous is None
+                    else (self.beta * previous + gradient)
+                )
+                self._momentum[parameter] = direction
+
+            parameter.value[...] -= np.asarray(
+                self.lr * direction, dtype=parameter.dtype
+            )
+
+    def __repr__(self):
+        """Return the learning rate and momentum for inspection."""
         return f"SGD(lr={self.lr}, beta={self.beta})"

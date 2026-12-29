@@ -1,15 +1,16 @@
-import toydiff as tdf
 import numpy as np
 import torch
 
+import toydiff as tdf
 from toydiff.testing import generate_input
+
 RTOL = 1e-06
 
 
 def test_matmul():
     # test 2d
-    (t1, t1_torch) = generate_input((5,3))[0]
-    (t2, t2_torch) = generate_input((3,6))[0]
+    t1, t1_torch = generate_input((5, 3))[0]
+    t2, t2_torch = generate_input((3, 6))[0]
     out = tdf.matmul(t1, t2)
     out_torch = torch.matmul(t1_torch, t2_torch)
 

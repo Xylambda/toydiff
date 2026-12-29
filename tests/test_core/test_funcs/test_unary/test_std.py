@@ -1,11 +1,17 @@
+"""Regression tests for the formerly untested standard deviation operation."""
+
+import pytest
 import torch
-import numpy as np
+
 import toydiff as tdf
-from toydiff.testing import generate_input
+from tests.helpers import compare_operation
 
 
-RTOL = 1e-06
-
-
-def test_std():
-    pass
+@pytest.mark.parametrize("ddof", [0, 1])
+def test_std_vector_regression(ddof):
+    """Compare vector standard deviation and its nonconstant gradient."""
+    compare_operation(
+        lambda x: tdf.std(x, ddof=ddof),
+        lambda x: torch.std(x, correction=ddof),
+        [[-2.0, 0.5, 1.0, 3.0]],
+    )

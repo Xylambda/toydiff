@@ -1,10 +1,14 @@
 """
 Useful utilities for the use of toydiff.
 """
-from typing import List, Tuple
+
+from typing import TYPE_CHECKING, List, Tuple
 
 import numpy as np
 from numpy.typing import ArrayLike
+
+if TYPE_CHECKING:
+    from toydiff.core import Tensor
 
 __all__ = ["topological_sort", "draw_graph", "gradient_collapse"]
 
@@ -27,6 +31,7 @@ def topological_sort(last: "Tensor") -> List["Tensor"]:
     visited = set()
 
     def _topological_sort(node):
+        """Visit each parent before its dependent node exactly once."""
         if node not in visited:
             visited.add(node)
 
@@ -41,6 +46,7 @@ def topological_sort(last: "Tensor") -> List["Tensor"]:
 
 
 def draw_graph(last_node: "Tensor"):
+    """Report that graph drawing is not implemented."""
     raise NotImplementedError("Not implement func")
 
 
@@ -59,11 +65,11 @@ def gradient_collapse(
     See References to know the author of this code.
 
     Parameters
-    ---------
+    ----------
     data_a : numpy.ndarray
     data_b : numpy.ndarray
-    gradient : numpy.ndarray
-        Incoming gradient of the operations.
+    gradient_a, gradient_b : numpy.ndarray
+        Uncollapsed contributions for the first and second operands.
 
     Returns
     -------
@@ -77,19 +83,39 @@ def gradient_collapse(
        https://stackoverflow.com/questions/45428696/more-pythonic-way-to-
        compute-derivatives-of-broadcast-addition-in-numpy
     """
-    br_a, br_b = np.broadcast_arrays(data_a, data_b)
-    axes_a = tuple(
-        i
-        for i, (da, db) in enumerate(zip(br_a.strides, br_b.strides))
-        if da == 0 and db != 0
-    )
-    axes_b = tuple(
-        i
-        for i, (da, db) in enumerate(zip(br_a.strides, br_b.strides))
-        if da != 0 and db == 0
+    return (
+        _sum_to_shape(gradient_a, data_a.shape),
+        _sum_to_shape(gradient_b, data_b.shape),
     )
 
-    collapsed_a = np.sum(gradient_a, axes_a).reshape(data_a.shape)
-    collapsed_b = np.sum(gradient_b, axes_b).reshape(data_b.shape)
 
-    return collapsed_a, collapsed_b
+def _sum_to_shape(gradient, shape):
+    """Sum broadcast dimensions to restore an original operand shape.
+
+    Parameters
+    ----------
+    gradient : numpy.ndarray
+        Gradient with expanded broadcast dimensions.
+    shape : tuple of int
+        Original operand shape.
+
+    Returns
+    -------
+    numpy.ndarray
+        Gradient reduced to the original operand dimensions.
+    """
+    values = np.asarray(gradient)
+
+    while values.ndim > len(shape):
+        values = values.sum(axis=0)
+
+    axes = tuple(
+        axis
+        for axis, size in enumerate(shape)
+        if size == 1 and values.shape[axis] != 1
+    )
+
+    if axes:
+        values = values.sum(axis=axes, keepdims=True)
+
+    return values.reshape(shape)

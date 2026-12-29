@@ -1,8 +1,8 @@
-import torch
 import numpy as np
+import torch
+
 import toydiff as tdf
 from toydiff.testing import generate_input
-
 
 RTOL = 1e-06
 
@@ -10,7 +10,7 @@ RTOL = 1e-06
 def test_sin():
     # -------------------------------------------------------------------------
     # test 1d
-    tensor, tensor_torch = generate_input((5, ))[0]
+    tensor, tensor_torch = generate_input((5,))[0]
     out = tdf.sin(tensor)
     out_torch = torch.sin(tensor_torch)
 

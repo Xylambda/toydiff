@@ -1,8 +1,8 @@
-import torch
 import numpy as np
+import torch
+
 import toydiff as tdf
 from toydiff.testing import generate_input
-
 
 RTOL = 1e-06
 
@@ -10,7 +10,7 @@ RTOL = 1e-06
 def test_reshape():
     # -------------------------------------------------------------------------
     # test 1d
-    tensor, tensor_torch = generate_input((3, ))[0]
+    tensor, tensor_torch = generate_input((3,))[0]
     out = tdf.reshape(tensor, (-1, 1))
     out_torch = torch.reshape(tensor_torch, (-1, 1))
 

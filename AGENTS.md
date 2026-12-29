@@ -1,7 +1,7 @@
 # Agent guide
 
-Toydiff is a small automatic differentiation library built with NumPy and
-SciPy, with basic neural network support and PyTorch reference tests.
+Toydiff is a NumPy/SciPy automatic differentiation library with basic neural
+network support. PyTorch provides independent reference values and gradients.
 
 ## Repository map
 
@@ -10,45 +10,71 @@ SciPy, with basic neural network support and PyTorch reference tests.
 | `src/toydiff/core.py` | Tensors, differentiable operations, and backward passes |
 | `src/toydiff/nn/` | Layers, losses, initialization, and optimizers |
 | `src/toydiff/{random,utils,testing,exceptions}.py` | Supporting utilities |
-| `tests/test_core/`, `tests/test_nn/` | Operation, gradient, and neural network tests |
-| `examples/`, `profiling/` | Usage examples and performance tools |
+| `tests/` | Core, neural network, and supporting functionality tests |
+| `examples/`, `profiling/` | Examples, benchmarks, and performance tools |
 | `pyproject.toml` | Packaging, dependencies, and tool configuration |
-| `uv.lock`, `.python-version` | Locked dependencies and local Python version |
+| `uv.lock`, `.python-version` | Locked dependencies and Python version |
+| `CHANGELOG.md` | Release history and unreleased changes |
 
-## Working together
+## Scope and communication
 
-- Change code only when the user explicitly requests it.
-- Explain ideas in clear, everyday language, with the care and curiosity of
-  a science communicator such as Carl Sagan. Avoid jargon.
-- Set up dependencies with `uv sync --all-extras`, then activate the local
-  environment with `source .venv/bin/activate` before making changes or
-  running development commands.
-- When an error is found, trace it to its root cause, look for similar
-  errors, and move checks earlier in the workflow to prevent recurrence.
-  Keep code fixes within the user's explicit authorization.
+- Modify implementation code only when the user explicitly authorizes it.
+  Stay within the requested task; preserve unrelated user edits.
+- Create Markdown files only when explicitly requested. Report findings in
+  chat and update existing documentation where appropriate.
+- Update `CHANGELOG.md` for changes to behavior, public APIs, dependencies,
+  or meaningful tests. Add entries under `Unreleased` until a release.
+- Explain ideas in everyday language with the clarity of a science
+  communicator such as Carl Sagan. Define necessary technical terms.
+- Before development, run `uv sync --all-extras` if needed and activate
+  the environment with `source .venv/bin/activate`.
+- When an error is found, identify its root cause, inspect similar code,
+  and validate bad inputs or state near their origin. Add a regression
+  test. Fix the implementation when authorized; otherwise explain the
+  error and propose a fix.
 
-## Code and documentation
+## Code and explanations
 
-- Follow clean code principles and write idiomatic Python.
-- Prefer readable, straightforward code. Use clever optimizations only
-  when performance requires them.
-- Use existing library functionality when it fits the task.
-- Keep inheritance shallow and avoid unnecessary class extensions.
-- Keep functions focused; split long functions into smaller, clear steps.
-- Always use NumPy-style docstrings for modules, classes, and functions.
-  Include examples when they help explain usage.
-- Start comments with lowercase text: `# example`.
-- Comment on intent and high-level decisions when useful. Avoid comments
-  that merely repeat the code, such as `# sum a and b` above `c = a + b`.
+- Write idiomatic Python following clean code and PEP 8 principles.
+- Prefer straightforward, readable code. Use more complex optimizations
+  only when measured performance makes them necessary.
+- Reuse suitable library functionality. Keep inheritance shallow and add
+  subclasses only when they serve the existing design.
+- Give each function one clear responsibility. Split long functions when
+  doing so produces understandable, independently meaningful steps.
+- Use NumPy-style docstrings for modules, classes, and functions. Include
+  examples when they clarify usage.
+- Document mathematical operations, layers, optimizers, and initializers
+  in docstring `Notes` sections. Explain the forward formula, derivatives
+  or update rule, symbols, axes/shapes, and important edge conventions.
+  Keep each explanation beside the implementation that owns the concept;
+  refer to it from wrappers instead of repeating it everywhere.
+- Start comments with lowercase text. Explain intent or high-level choices;
+  omit comments that merely repeat an obvious expression.
 
 ## Formatting and validation
 
-- Format changed Python files with `black -l 79 <paths>`.
-- Check changed Python files with `ruff check <paths>`.
-- Test changes with pytest. Run relevant tests first, then the full suite
-  when the scope warrants it: `pytest -v tests/`.
-- Add meaningful tests for behavior, edge cases, and regressions. Avoid
-  trivial tests or tests that only mirror the implementation.
-- For documentation-only changes, review accuracy and formatting; Python
-  formatting, linting, and execution tests are unnecessary.
-- Report checks performed and any checks that could not be run.
+- Separate independent logical steps with blank lines, especially adjacent
+  control-flow blocks. Keep related assignments together and keep `elif`,
+  `else`, `except`, and `finally` attached to their own statement.
+- Keep comprehensions on one line when readable within 79 characters;
+  otherwise use Black's normal multiline formatting.
+- Format changed Python files with `black -l 79 <paths>` and check them
+  with `ruff check <paths>`.
+- Use pytest to test changed behavior. Cover realistic inputs, edge cases,
+  and regressions; avoid tests that just repeat the implementation.
+- Run affected tests first, then the full suite when shared behavior changes.
+  Documentation-only edits need an accuracy and formatting review.
+- For benchmarks, compare equivalent inputs, dtypes, devices, tracking,
+  and thread settings. Warm up before timing, report repeated measurements,
+  and state which preparation and computation steps are timed.
+- Report completed checks, failures, and checks that could not be run.
+
+## Commits and pull requests
+
+- Commit and push when requested; do not merge without authorization.
+- After pushing, provide the commit identifier, branch/merge link, and a
+  ready-to-use pull request title and message in chat.
+- Describe the full branch change relative to the target branch. Include
+  the problem, resulting behavior, validation, and material limitations.
+  Do not create a Markdown file just to hold the pull request message.

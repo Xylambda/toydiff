@@ -13,6 +13,7 @@ class NullBackwardFunctionError(ToyDiffError):
     """
 
     def __init__(self, message) -> None:
+        """Store the error message."""
         self.message = message
 
 
@@ -22,6 +23,7 @@ class GradientShapeError(ToyDiffError):
     """
 
     def __init__(self, message) -> None:
+        """Store the error message."""
         self.message = message
 
 
@@ -31,6 +33,7 @@ class InplaceModificationError(ToyDiffError):
     """
 
     def __init__(self, message) -> None:
+        """Store the error message."""
         self.message = message
 
 
@@ -38,4 +41,5 @@ class ZeroGradientError(ToyDiffError):
     """Exception reaised when is not possible to zero the gradient of a Tensor."""
 
     def __init__(self, message) -> None:
+        """Store the error message."""
         self.message = message

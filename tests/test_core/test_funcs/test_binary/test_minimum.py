@@ -1,14 +1,16 @@
-import toydiff as tdf
 import numpy as np
 import torch
 
+import toydiff as tdf
 from toydiff.testing import generate_input
+
 RTOL = 1e-06
 
 
 def test_minimum():
     # test 1d
-    (t1, t1_torch), (t2, t2_torch) = generate_input((3,))
+    """Compare minimum values and gradients with PyTorch."""
+    (t1, t1_torch), (t2, t2_torch) = generate_input((3,), n_tensors=2)
     out = tdf.minimum(t1, t2)
     out_torch = torch.minimum(t1_torch, t2_torch)
 
@@ -32,8 +34,8 @@ def test_minimum():
 
     # -------------------------------------------------------------------------
     # test 2d
-    (t1, t1_torch) = generate_input((3,3))[0]
-    (t2, t2_torch) = generate_input((3,))[0]
+    t1, t1_torch = generate_input((3, 3))[0]
+    t2, t2_torch = generate_input((3,), n_tensors=2)[0]
     out = tdf.minimum(t1, t2)
     out_torch = torch.minimum(t1_torch, t2_torch)
 
