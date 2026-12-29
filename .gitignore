@@ -27,7 +27,8 @@
 .pydevproject
 .pyre/
 .pytest_cache/
-.python-version
+.venv/
+.ruff_cache/
 .ropeproject
 .scrapy
 .spyderproject

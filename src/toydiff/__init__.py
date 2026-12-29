@@ -1,12 +1,11 @@
-""" Small automatic differentiation package for scalars. """
+"""Tensor automatic differentiation library."""
 
-# relative subpacackges import
+from importlib.metadata import version
+
 from . import exceptions, nn, random, utils
-from ._version import get_versions
+from .core import *  # noqa: F403
+from .core import Tensor as Tensor
 
-__version__ = get_versions()["version"]
-del get_versions
-
-from toydiff.core import *
+__version__ = version("toydiff")
 
 __all__ = ["exceptions", "utils", "nn", "Tensor", "random"]

@@ -17,7 +17,9 @@ pip install toydiff/.
 Developer:
 ```bash
 git clone https://github.com/Xylambda/toydiff.git
-pip install -e toydiff/. -r toydiff/requirements-dev.txt
+cd toydiff
+uv sync --all-extras
+source .venv/bin/activate
 ```
 
 ## Tests
