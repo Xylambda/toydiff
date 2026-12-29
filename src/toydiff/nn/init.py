@@ -25,15 +25,32 @@ def kaiming_uniform(tensor: Tensor, gain: float = 1) -> None:
         If the gain is negative or the tensor is scalar.
     TypeError
         If the tensor does not contain floating-point values.
+
+    Notes
+    -----
+    Samples come from Uniform(-b, b), where
+    b = sqrt(3) * gain / sqrt(fan_in).
+    A uniform distribution on this interval has variance b**2 / 3,
+    so the weight variance is gain**2 / fan_in. For ReLU, gain=sqrt(2)
+    gives variance 2 / fan_in to compensate for discarding negative
+    activations under the usual independent, centered-input assumptions.
+    For shape (out, in, spatial...), fan_in is in * product(spatial).
+    The one-dimensional extension uses fan_in=1. Filling the existing
+    storage preserves the tensor dtype and gradient-tracking setting.
     """
+
     if not gain >= 0 or tensor.ndim == 0:
         raise ValueError(
             "Gain must be nonnegative and weights must have dimensions"
         )
+
     if not np.issubdtype(tensor.dtype, np.floating):
         raise TypeError("Initialization requires a floating-point tensor")
+
     fan = int(np.prod(tensor.shape[1:])) if tensor.ndim > 1 else 1
+
     if fan == 0 or tensor.size == 0:
         return
+
     bound = np.sqrt(3) * gain / np.sqrt(fan)
     tensor.value[...] = np.random.uniform(-bound, bound, tensor.shape)

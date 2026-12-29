@@ -74,14 +74,22 @@ __OTHER = [
     "zeros_like",
     "empty",
     "empty_like",
-    "fma",  # TODO: at some point, we may need to add ternary ops
+    "fma",  # todo: at some point, we may need to add ternary ops
 ]
 
 __all__ = ["Tensor"] + __UNARY_OPS + __BINARY_OPS + __REDUCE_OPS + __OTHER
 
 
 class Operation(ABC):
-    """Base class for differentiable forward and backward operations."""
+    """Base class for differentiable forward and backward operations.
+
+    Notes
+    -----
+    For y = f(x), backward receives an output sensitivity G and computes
+    J_f(x).T @ G: the gradient of sum_i G_i * y_i with respect to x.
+    Contributions from separate graph paths add at their shared operands.
+    Saved values detect mutations that would invalidate this calculation.
+    """
 
     __slots__ = ["out", "track_gradient", "_saved_values", "_saved_output"]
 
@@ -95,11 +103,13 @@ class Operation(ABC):
     def __call__(self, *args, **kwargs):
         """Compute the output and save operands needed to validate backward."""
         self.out = self.forward(*args, **kwargs)
+
         if self.track_gradient:
             self._saved_values = [
                 parent.numpy().copy() for parent in self.parents
             ]
             self._saved_output = self.out.numpy().copy()
+
         return self.out
 
     def check_dtype_and_cast(self, obj, cast=True, dtype=None):
@@ -119,16 +129,21 @@ class Operation(ABC):
         Tensor
             Original tensor or an independent untracked constant.
         """
+
         if isinstance(obj, Tensor):
             return obj
+
         if not cast:
             raise TypeError("Operations require toydiff.Tensor instances")
+
         return Tensor(obj, dtype=dtype)
 
     def get_gradient(self):
         """Return the output gradient after a forward computation."""
+
         if self.out is None:
             raise ValueError("Run the forward computation first")
+
         return self.out.gradient
 
     @abstractmethod
@@ -148,14 +163,17 @@ class Operation(ABC):
 
     def _backward_fn(self, gradient=None):
         """Validate saved operands before distributing an incoming gradient."""
+
         if self._saved_output is not None and not np.array_equal(
             self.out.numpy(), self._saved_output, equal_nan=True
         ):
             raise InplaceModificationError(
                 "The output changed after the forward computation"
             )
+
         for parent, saved in zip(self.parents, self._saved_values):
             current = parent.numpy()
+
             if (
                 current.dtype != saved.dtype
                 or current.shape != saved.shape
@@ -164,8 +182,10 @@ class Operation(ABC):
                 raise InplaceModificationError(
                     "An operand changed after the forward computation"
                 )
+
         if gradient is None:
             gradient = self.get_gradient()
+
         self.backward(gradient)
 
     @abstractmethod
@@ -175,6 +195,7 @@ class Operation(ABC):
 
     def try_reshape(self, tensor, grad):
         """Restore an equivalent operand shape or report an invalid gradient."""
+
         if tensor.shape != grad.shape:
             try:
                 grad.value = grad.value.reshape(tensor.shape)
@@ -185,7 +206,14 @@ class Operation(ABC):
 
 
 class UnaryOp(Operation):
-    """Base class for operations with one tensor operand."""
+    """Base class for operations with one tensor operand.
+
+    Notes
+    -----
+    For y = f(x), an incoming gradient G becomes J_f(x).T @ G.
+    The contribution is added to the operand gradient in its original dtype.
+    Untracked operands receive no gradient.
+    """
 
     __slots__ = ["tensor", "parents"]
 
@@ -202,23 +230,35 @@ class UnaryOp(Operation):
 
     def _set_gradients(self, gradient):
         """Accumulate an incoming gradient in the operand's dtype."""
+
         if self.tensor.track_gradient and gradient is not None:
             self.try_reshape(self.tensor, gradient)
             self.tensor._accumulate_gradient(gradient)
 
 
 class BinaryOp(Operation):
-    """Base class for operations with two independently tracked operands."""
+    """Base class for operations with two independently tracked operands.
+
+    Notes
+    -----
+    For y = f(a, b), backward distributes the partial derivatives for a
+    and b separately. If forward broadcasting repeated an operand, its
+    backward contribution must sum over those repeated dimensions.
+    Numeric constants do not request their own derivatives.
+    """
 
     __slots__ = ["tensor_a", "tensor_b", "parents"]
 
     def __init__(self, tensor_a, tensor_b):
         """Normalize constants while preserving the other operand's precision."""
         dtype_a = dtype_b = None
+
         if isinstance(tensor_a, Tensor) and np.isscalar(tensor_b):
             dtype_b = np.result_type(tensor_a.numpy(), tensor_b)
+
         if isinstance(tensor_b, Tensor) and np.isscalar(tensor_a):
             dtype_a = np.result_type(tensor_b.numpy(), tensor_a)
+
         self.tensor_a = self.check_dtype_and_cast(tensor_a, dtype=dtype_a)
         self.tensor_b = self.check_dtype_and_cast(tensor_b, dtype=dtype_b)
         super().__init__(
@@ -232,6 +272,7 @@ class BinaryOp(Operation):
 
     def _set_gradients(self, gradient_a, gradient_b):
         """Accumulate each active operand's contribution independently."""
+
         for tensor, gradient in zip(self.parents, (gradient_a, gradient_b)):
             if tensor.track_gradient and gradient is not None:
                 self.try_reshape(tensor, gradient)
@@ -239,36 +280,54 @@ class BinaryOp(Operation):
 
 
 class ReduceOp(UnaryOp):
-    """Base class for reductions that remember their axes and output layout."""
+    """Base class for reductions that remember their axes and output layout.
+
+    Notes
+    -----
+    Reduction axes identify the input dimensions combined into each
+    output. Backward first restores removed dimensions as size-one axes,
+    then broadcasts the incoming gradient to the original input shape.
+    The sample count is the product of the reduced dimension sizes.
+    """
 
     def _setup_reduction(self, axis, keepdims):
         """Normalize axes and remember how to restore reduced dimensions."""
         ndim = self.tensor.ndim
+
         if axis is None:
             axes = tuple(range(ndim))
         elif isinstance(axis, (int, np.integer)):
             axes = (axis,)
         else:
             axes = tuple(axis)
+
         normalized = []
+
         for value in axes:
             if ndim == 0 and value in (0, -1):
                 continue
+
             if not -ndim <= value < ndim:
                 raise np.exceptions.AxisError(value, ndim=ndim)
+
             value = value % ndim
+
             if value in normalized:
                 raise ValueError("Reduction axes must be unique")
+
             normalized.append(value)
+
         self.axes = tuple(normalized)
         self.keepdims = keepdims
         self.count = int(np.prod([self.tensor.shape[i] for i in self.axes]))
 
     def _restore_dimensions(self, values):
         """Insert the singleton dimensions removed by the forward reduction."""
+
         if not self.keepdims:
             for axis in sorted(self.axes):
                 values = np.expand_dims(values, axis)
+
         return values
 
     def _broadcast_gradient(self, gradient):
@@ -307,11 +366,14 @@ class OperationRunner:
     __slots__ = ["operation"]
 
     def __init__(self, operation: Operation, *tensors):
+        """Initialize the operation and its retained forward state."""
         self.operation = operation(*tensors)
 
     def run(self, *args, **kwargs) -> "Tensor":
+        """Run forward and attach backward when gradient tracking is enabled."""
         operation = self.operation
         out = operation(*args, **kwargs)
+
         if operation.track_gradient:
             out.track_gradient = operation.track_gradient
             out.backward_fn = operation._backward_fn
@@ -323,7 +385,17 @@ class OperationRunner:
 # ----------------------------- BINARY OPERATIONS -----------------------------
 # -----------------------------------------------------------------------------
 class Add(BinaryOp):
+    """Elementwise addition with broadcast-aware gradients.
+
+    Notes
+    -----
+    For Y = A + B and incoming gradient G, both local derivatives are G.
+    Each operand receives the sum over dimensions introduced by
+    broadcasting, so its gradient retains its original shape.
+    """
+
     def forward(self, *args, **kwargs) -> "Tensor":
+        """Compute the forward values described in the operation notes."""
         data_a, data_b = self.get_value()
         return Tensor(
             np.add(data_a, data_b, *args, **kwargs),
@@ -333,6 +405,7 @@ class Add(BinaryOp):
         )
 
     def backward(self, gradient: Optional["Tensor"] = None) -> None:
+        """Apply the derivative described in the operation notes."""
         data_a, data_b = self.get_value()
         np_grad = gradient.numpy()
 
@@ -340,6 +413,7 @@ class Add(BinaryOp):
         self._set_gradients(Tensor(grad_a), Tensor(grad_b))
 
     def __repr__(self):
+        """Return a description of values and gradient-tracking state."""
         return "Add(BinaryOp)"
 
 
@@ -391,7 +465,16 @@ def subtract(
 
 # -----------------------------------------------------------------------------
 class MatrixMultiplication(BinaryOp):
-    """Matrix multiplication including vector and broadcast batch dimensions."""
+    """Matrix multiplication including vector and broadcast batch dimensions.
+
+    Notes
+    -----
+    For C = A @ B, C[i, j] = sum_k A[i, k] * B[k, j].
+    Given incoming gradient G, dA = G @ B.T and dB = A.T @ G.
+    For batches, transpose only the final two axes and sum any broadcast
+    batch dimensions. Vectors are temporarily promoted to matrices, then
+    restored to their original gradient shapes.
+    """
 
     def forward(self, *args, **kwargs):
         """Compute NumPy's matrix product with the original operand shapes."""
@@ -409,18 +492,23 @@ class MatrixMultiplication(BinaryOp):
         promoted_left = left[np.newaxis, :] if left.ndim == 1 else left
         promoted_right = right[:, np.newaxis] if right.ndim == 1 else right
         incoming = gradient.numpy()
+
         if left.ndim == 1 and right.ndim == 1:
             incoming = incoming.reshape(1, 1)
         elif left.ndim == 1:
             incoming = np.expand_dims(incoming, -2)
         elif right.ndim == 1:
             incoming = np.expand_dims(incoming, -1)
+
         grad_left = np.matmul(incoming, np.swapaxes(promoted_right, -1, -2))
         grad_right = np.matmul(np.swapaxes(promoted_left, -1, -2), incoming)
+
         if left.ndim == 1:
             grad_left = np.squeeze(grad_left, -2)
+
         if right.ndim == 1:
             grad_right = np.squeeze(grad_right, -1)
+
         self._set_gradients(
             Tensor(_sum_to_shape(grad_left, left.shape)),
             Tensor(_sum_to_shape(grad_right, right.shape)),
@@ -452,7 +540,7 @@ def matmul(
 
 
 # -----------------------------------------------------------------------------
-# TODO: implement a more low-level operations
+# todo: implement a more low-level operations
 def fma(
     tensor_a: "Tensor", tensor_b: "Tensor", tensor_c: "Tensor"
 ) -> "Tensor":
@@ -476,14 +564,31 @@ def fma(
     -------
     Currently, this operation is not performed by fusing the operations but by
     chaining them. Expect this to change in the future.
+
+    Notes
+    -----
+    For Y = A @ B + C, dA = G @ B.T and dB = A.T @ G.
+    The bias derivative sums G over dimensions introduced by broadcasting.
+    This implementation composes ordinary operations; it does not promise
+    a single fused instruction or a single rounding step.
     """
-    # TODO: https://github.com/nschloe/pyfma
+    # todo: https://github.com/nschloe/pyfma
     return add(matmul(tensor_a, tensor_b), tensor_c)
 
 
 # -----------------------------------------------------------------------------
 class Multiply(BinaryOp):
+    """Elementwise multiplication with broadcast-aware gradients.
+
+    Notes
+    -----
+    For Y = A * B, the incoming gradient G gives dA = G * B and
+    dB = G * A, with elementwise products. Sum broadcast dimensions
+    before accumulating either operand's contribution.
+    """
+
     def forward(self, *args, **kwargs):
+        """Compute the forward values described in the operation notes."""
         data_a, data_b = self.get_value()
         return Tensor(
             np.multiply(data_a, data_b, *args, **kwargs),
@@ -493,6 +598,7 @@ class Multiply(BinaryOp):
         )
 
     def backward(self, gradient: Optional["Tensor"] = None):
+        """Apply the derivative described in the operation notes."""
         data_a, data_b = self.get_value()
         np_grad = gradient.numpy()
 
@@ -503,6 +609,7 @@ class Multiply(BinaryOp):
         self._set_gradients(Tensor(grad_a), Tensor(grad_b))
 
     def __repr__(self):
+        """Return a description of values and gradient-tracking state."""
         return "Multiply(BinaryOp)"
 
 
@@ -547,7 +654,18 @@ def divide(
 
 # -----------------------------------------------------------------------------
 class Power(BinaryOp):
-    """Elementwise powers with derivatives only for active operands."""
+    """Elementwise powers with derivatives only for active operands.
+
+    Notes
+    -----
+    For Y = A**B, dA = G * B * A**(B - 1) and
+    dB = G * Y * log(A), where G is the incoming gradient.
+    The real exponent derivative generally requires A > 0. A fixed
+    integer exponent still permits negative bases because its unused
+    exponent derivative is not evaluated. B = 0 gives a zero base
+    derivative, including at A = 0. The zero-base exponent derivative
+    uses the library convention of zero.
+    """
 
     def forward(self, *args, **kwargs):
         """Compute and retain the output needed by the exponent derivative."""
@@ -566,6 +684,7 @@ class Power(BinaryOp):
         base, exponent = self.get_value()
         incoming = gradient.numpy()
         grad_base = grad_exponent = None
+
         if self.tensor_a.track_gradient:
             base_values, exponents = np.broadcast_arrays(base, exponent)
             derivative = np.zeros_like(self.power)
@@ -579,13 +698,16 @@ class Power(BinaryOp):
                 derivative * exponents * incoming, base.shape
             )
             grad_base = Tensor(grad_base)
+
         if self.tensor_b.track_gradient:
             with np.errstate(divide="ignore", invalid="ignore"):
                 derivative = self.power * np.log(base)
+
             derivative = np.where(base == 0, 0, derivative)
             grad_exponent = Tensor(
                 _sum_to_shape(derivative * incoming, exponent.shape)
             )
+
         self._set_gradients(grad_base, grad_exponent)
 
     def __repr__(self):
@@ -611,7 +733,15 @@ def power(tensor_a: "Tensor", tensor_b: "Tensor", *args, **kwargs) -> "Tensor":
 
 # -----------------------------------------------------------------------------
 class Maximum(BinaryOp):
-    """Elementwise maximum with equal gradient shares only at exact ties."""
+    """Elementwise maximum with equal gradient shares only at exact ties.
+
+    Notes
+    -----
+    For Y = maximum(A, B), the larger operand receives the full incoming
+    gradient and the smaller receives zero. Exactly equal values split
+    it equally. Unequal nearby values are not ties. Broadcast dimensions
+    are summed when restoring each operand's gradient shape.
+    """
 
     def forward(self, *args, **kwargs):
         """Compute the elementwise extreme of the two operands."""
@@ -663,7 +793,14 @@ def maximum(
 
 # -----------------------------------------------------------------------------
 class Minimum(BinaryOp):
-    """Elementwise minimum with equal gradient shares only at exact ties."""
+    """Elementwise minimum with equal gradient shares only at exact ties.
+
+    Notes
+    -----
+    For Y = minimum(A, B), the smaller operand receives the full incoming
+    gradient and the larger receives zero. Exactly equal values split
+    it equally. Broadcast dimensions are summed in each operand gradient.
+    """
 
     def forward(self, *args, **kwargs):
         """Compute the elementwise extreme of the two operands."""
@@ -717,7 +854,17 @@ def minimum(
 # ----------------------------- UNARY OPERATIONS ------------------------------
 # -----------------------------------------------------------------------------
 class Log(UnaryOp):
+    """Elementwise natural logarithm.
+
+    Notes
+    -----
+    For y = log(x), the derivative is G / x, where G is the incoming
+    gradient. A finite real logarithm requires x > 0. NumPy determines
+    the infinities, NaNs, and warnings for values outside this domain.
+    """
+
     def forward(self, *args, **kwargs):
+        """Compute the forward values described in the operation notes."""
         return Tensor(
             np.log(self.get_value(), *args, **kwargs),
             is_leaf=False,
@@ -727,9 +874,11 @@ class Log(UnaryOp):
         )
 
     def backward(self, gradient: Optional["Tensor"] = None):
+        """Apply the derivative described in the operation notes."""
         self._set_gradients(Tensor(gradient.numpy() / self.get_value()))
 
     def __repr__(self) -> str:
+        """Return a description of values and gradient-tracking state."""
         return "Log(UnaryOp)"
 
 
@@ -745,13 +894,24 @@ def log(tensor: "Tensor", *args, **kwargs) -> "Tensor":
 
 # -----------------------------------------------------------------------------
 class Sigmoid(UnaryOp):
+    """Stable elementwise logistic sigmoid.
+
+    Notes
+    -----
+    For y = 1 / (1 + exp(-x)), the derivative is G * y * (1 - y).
+    SciPy expit evaluates the forward value without directly overflowing
+    exp(-x) for large negative inputs.
+    """
+
     __slots__ = ["sigmoid"]
 
     def __init__(self, tensor: "Tensor"):
+        """Initialize the operation and its retained forward state."""
         super().__init__(tensor)
         self.sigmoid = None  # avoid multiple computations
 
     def forward(self, *args, **kwargs):
+        """Compute the forward values described in the operation notes."""
         self.sigmoid = expit(self.get_value(), *args, **kwargs)
         return Tensor(
             self.sigmoid,
@@ -762,11 +922,13 @@ class Sigmoid(UnaryOp):
         )
 
     def backward(self, gradient: Optional["Tensor"] = None):
+        """Apply the derivative described in the operation notes."""
         self._set_gradients(
             Tensor((self.sigmoid * (1 - self.sigmoid)) * gradient.numpy())
         )
 
     def __repr__(self) -> str:
+        """Return a description of values and gradient-tracking state."""
         return "Sigmoid(UnaryOp)"
 
 
@@ -789,7 +951,16 @@ def sigmoid(tensor: "Tensor", *args, **kwargs) -> "Tensor":
 
 # -----------------------------------------------------------------------------
 class Negative(UnaryOp):
+    """Elementwise sign reversal.
+
+    Notes
+    -----
+    For y = -x, backward returns -G for incoming gradient G.
+    The input shape and precision are preserved.
+    """
+
     def forward(self, *args, **kwargs):
+        """Compute the forward values described in the operation notes."""
         return Tensor(
             np.negative(self.get_value(), *args, **kwargs),
             parents=self.parents,
@@ -799,11 +970,13 @@ class Negative(UnaryOp):
         )
 
     def backward(self, gradient: Optional["Tensor"] = None) -> None:
+        """Apply the derivative described in the operation notes."""
         self._set_gradients(
             Tensor(-np.ones_like(self.get_value()) * gradient.numpy())
         )
 
     def __repr__(self) -> str:
+        """Return a description of values and gradient-tracking state."""
         return "Negative(UnaryOp)"
 
 
@@ -825,7 +998,16 @@ def negative(tensor: "Tensor", *args, **kwargs) -> "Tensor":
 
 # -----------------------------------------------------------------------------
 class Sin(UnaryOp):
+    """Elementwise sine.
+
+    Notes
+    -----
+    For y = sin(x), backward returns G * cos(x).
+    Inputs are angles in radians; G is the incoming gradient.
+    """
+
     def forward(self):
+        """Compute the forward values described in the operation notes."""
         return Tensor(
             np.sin(self.get_value()),
             parents=self.parents,
@@ -835,11 +1017,13 @@ class Sin(UnaryOp):
         )
 
     def backward(self, gradient: Optional["Tensor"] = None) -> None:
+        """Apply the derivative described in the operation notes."""
         self._set_gradients(
             Tensor(np.cos(self.get_value()) * gradient.numpy())
         )
 
     def __repr__(self) -> str:
+        """Return a description of values and gradient-tracking state."""
         return "Sin(UnaryOp)"
 
 
@@ -859,7 +1043,16 @@ def sin(tensor: "Tensor", *args, **kwargs) -> "Tensor":
 
 # -----------------------------------------------------------------------------
 class Cos(UnaryOp):
+    """Elementwise cosine.
+
+    Notes
+    -----
+    For y = cos(x), backward returns -G * sin(x).
+    Inputs are angles in radians; G is the incoming gradient.
+    """
+
     def forward(self):
+        """Compute the forward values described in the operation notes."""
         return Tensor(
             np.cos(self.get_value()),
             parents=self.parents,
@@ -869,11 +1062,13 @@ class Cos(UnaryOp):
         )
 
     def backward(self, gradient: Optional["Tensor"] = None) -> None:
+        """Apply the derivative described in the operation notes."""
         self._set_gradients(
             Tensor(-np.sin(self.get_value()) * gradient.numpy())
         )
 
     def __repr__(self) -> str:
+        """Return a description of values and gradient-tracking state."""
         return "Cos(UnaryOp)"
 
 
@@ -893,7 +1088,17 @@ def cos(tensor: "Tensor", *args, **kwargs) -> "Tensor":
 
 # -----------------------------------------------------------------------------
 class Tan(UnaryOp):
+    """Elementwise tangent.
+
+    Notes
+    -----
+    For y = tan(x), backward returns G / cos(x)**2.
+    Inputs are in radians. Values near pi/2 + k*pi are close to poles,
+    where both the function and its derivative grow without bound.
+    """
+
     def forward(self):
+        """Compute the forward values described in the operation notes."""
         return Tensor(
             np.tan(self.get_value()),
             parents=self.parents,
@@ -903,11 +1108,13 @@ class Tan(UnaryOp):
         )
 
     def backward(self, gradient: Optional["Tensor"] = None) -> None:
+        """Apply the derivative described in the operation notes."""
         self._set_gradients(
             Tensor(1 / (np.cos(self.get_value()) ** 2) * gradient.numpy())
         )
 
     def __repr__(self) -> str:
+        """Return a description of values and gradient-tracking state."""
         return "Tan(UnaryOp)"
 
 
@@ -936,6 +1143,12 @@ def cosh(tensor: "Tensor") -> "Tensor":
     Return
     ------
     out : toydiff.Tensor
+
+    Notes
+    -----
+    cosh(x) = (exp(x) + exp(-x)) / 2, with derivative sinh(x).
+    Backward multiplies that derivative by the incoming gradient.
+    The function is unbounded and can overflow at large magnitudes.
     """
     return (tensor.exp() + (-tensor).exp()) / 2
 
@@ -950,13 +1163,26 @@ def sinh(tensor: "Tensor") -> "Tensor":
     Return
     ------
     out : toydiff.Tensor
+
+    Notes
+    -----
+    sinh(x) = (exp(x) - exp(-x)) / 2, with derivative cosh(x).
+    Backward multiplies that derivative by the incoming gradient.
     """
     return (tensor.exp() - (-tensor).exp()) / 2
 
 
 # -----------------------------------------------------------------------------
 class Reshape(UnaryOp):
-    """Reshape values and gradients with the same memory traversal order."""
+    """Reshape values and gradients with the same memory traversal order.
+
+    Notes
+    -----
+    Reshape rearranges the indexing of the same sequence of values.
+    Backward applies the inverse reshape using the same C or F traversal
+    order. The derivative reorders G without changing its numerical
+    values or losing their association with the original input elements.
+    """
 
     def forward(self, newshape, order="C"):
         """Remember the requested order while reshaping the operand."""
@@ -1015,7 +1241,17 @@ def reshape(
 
 # -----------------------------------------------------------------------------
 class Exponential(UnaryOp):
+    """Elementwise exponential.
+
+    Notes
+    -----
+    For y = exp(x), backward returns G * y using the saved forward
+    result. Very large positive inputs may overflow the input dtype;
+    the exponential itself is unbounded.
+    """
+
     def forward(self) -> "Tensor":
+        """Compute the forward values described in the operation notes."""
         return Tensor(
             np.exp(self.get_value()),
             is_leaf=False,
@@ -1025,9 +1261,11 @@ class Exponential(UnaryOp):
         )
 
     def backward(self, gradient: Optional["Tensor"] = None) -> "Tensor":
+        """Apply the derivative described in the operation notes."""
         self._set_gradients(Tensor(self.out.numpy() * gradient.numpy()))
 
     def __repr__(self):
+        """Return a description of values and gradient-tracking state."""
         return "Exponential(UnaryOp)"
 
 
@@ -1038,15 +1276,24 @@ def exp(tensor: "Tensor") -> "Tensor":
 
 # -----------------------------------------------------------------------------
 class Transpose(UnaryOp):
-    """Transpose with a normalized permutation that can be inverted."""
+    """Transpose with a normalized permutation that can be inverted.
+
+    Notes
+    -----
+    If forward permutes axes by p, backward permutes incoming gradient
+    G by the inverse of p. Negative axis numbers are normalized first.
+    No reduction or numerical scaling is involved.
+    """
 
     def forward(self, axes=None):
         """Normalize negative axes after NumPy validates the permutation."""
         values = np.transpose(self.get_value(), axes=axes)
+
         if axes is None:
             self.axes = tuple(reversed(range(self.tensor.ndim)))
         else:
             self.axes = tuple(axis % self.tensor.ndim for axis in axes)
+
         return Tensor(
             values,
             parents=self.parents,
@@ -1076,7 +1323,17 @@ def transpose(tensor: "Tensor", axes: tuple = None) -> "Tensor":
 
 # -----------------------------------------------------------------------------
 class Sign(UnaryOp):
+    """Elementwise sign with a zero backward convention.
+
+    Notes
+    -----
+    The sign is -1 below zero, 0 at zero, and 1 above zero.
+    Its derivative is zero away from the origin. At the discontinuity,
+    the library also returns zero, matching the PyTorch convention.
+    """
+
     def forward(self):
+        """Compute the forward values described in the operation notes."""
         return Tensor(
             np.sign(self.get_value()),
             is_leaf=False,
@@ -1086,9 +1343,11 @@ class Sign(UnaryOp):
         )
 
     def backward(self, gradient: "Tensor" = None) -> None:
+        """Apply the derivative described in the operation notes."""
         self._set_gradients(Tensor(np.zeros_like(self.get_value())))
 
     def __repr__(self):
+        """Return a description of values and gradient-tracking state."""
         return "Sign(UnaryOp)"
 
 
@@ -1099,7 +1358,14 @@ def sign(tensor: "Tensor") -> "Tensor":
 
 # -----------------------------------------------------------------------------
 class Absolute(UnaryOp):
-    """Absolute values with signed gradients and a zero derivative at zero."""
+    """Absolute values with signed gradients and a zero derivative at zero.
+
+    Notes
+    -----
+    For y = abs(x), backward returns G * sign(x). Negative inputs
+    reverse the incoming gradient. At x = 0, the chosen derivative is
+    zero, matching PyTorch rather than choosing an arbitrary side.
+    """
 
     def forward(self):
         """Compute absolute values without changing operand precision."""
@@ -1131,7 +1397,15 @@ def abs(tensor: "Tensor") -> "Tensor":
 # ----------------------------- REDUCE OPERATIONS -----------------------------
 # -----------------------------------------------------------------------------
 class Max(ReduceOp):
-    """Value-only max reduction with gradients shared at exact ties."""
+    """Value-only max reduction with gradients shared at exact ties.
+
+    Notes
+    -----
+    Each output is the largest input over the selected axes. An input
+    receives G / m if it equals that output and zero otherwise, where
+    m is the number of exactly tied winners in its reduction group.
+    This matches value-only amax semantics, not an indexed argmax choice.
+    """
 
     def forward(self, axis=None, keepdims=False, **kwargs):
         """Remember the axes and compute the reduced extreme."""
@@ -1172,7 +1446,14 @@ def max(tensor: "Tensor", *args, **kwargs) -> "Tensor":
 
 # -----------------------------------------------------------------------------
 class Min(ReduceOp):
-    """Value-only min reduction with gradients shared at exact ties."""
+    """Value-only min reduction with gradients shared at exact ties.
+
+    Notes
+    -----
+    Each output is the smallest input over the selected axes. Exactly
+    tied winners share its incoming gradient G equally; all other values
+    receive zero. Reduction dimensions are restored before broadcasting.
+    """
 
     def forward(self, axis=None, keepdims=False, **kwargs):
         """Remember the axes and compute the reduced extreme."""
@@ -1213,7 +1494,14 @@ def min(tensor: "Tensor", *args, **kwargs) -> "Tensor":
 
 # -----------------------------------------------------------------------------
 class Sum(ReduceOp):
-    """Sum reduction with axes restored before backward broadcasting."""
+    """Sum reduction with axes restored before backward broadcasting.
+
+    Notes
+    -----
+    For y = sum_i x_i over a reduction group, every input in the group
+    receives the corresponding incoming gradient G. Removed dimensions
+    are restored before broadcasting G to the input shape.
+    """
 
     def forward(self, axis=None, keepdims=False, **kwargs):
         """Remember the selected axes and compute the reduced values."""
@@ -1257,7 +1545,15 @@ def sum(tensor: "Tensor", *args, **kwargs) -> "Tensor":
 
 # -----------------------------------------------------------------------------
 class Slice(UnaryOp):
-    """Index values and accumulate gradients when indices are repeated."""
+    """Index values and accumulate gradients when indices are repeated.
+
+    Notes
+    -----
+    For y = x[key], backward adds each incoming gradient value into
+    its selected input position. If the same position is selected more
+    than once, all contributions must add there; assignment alone would
+    incorrectly discard earlier contributions.
+    """
 
     def forward(self, key):
         """Remember the index expression used to select output values."""
@@ -1283,7 +1579,14 @@ class Slice(UnaryOp):
 
 # -----------------------------------------------------------------------------
 class Mean(ReduceOp):
-    """Mean reduction with axes restored before backward broadcasting."""
+    """Mean reduction with axes restored before backward broadcasting.
+
+    Notes
+    -----
+    For y = sum_i x_i / N, each input receives G / N. N is the product
+    of the selected dimension sizes, not necessarily len(x). An empty
+    reduction follows NumPy's NaN and warning behavior.
+    """
 
     def forward(self, axis=None, keepdims=False, **kwargs):
         """Remember the selected axes and compute the reduced values."""
@@ -1330,7 +1633,17 @@ def mean(
 
 # -----------------------------------------------------------------------------
 class StandardDeviation(ReduceOp):
-    """Standard deviation with axis-aware counts and zero-variance handling."""
+    """Standard deviation with axis-aware counts and zero-variance handling.
+
+    Notes
+    -----
+    Let mu be the mean of a reduction group containing N values.
+    The output is s = sqrt(sum_i (x_i - mu)**2 / (N - ddof)).
+    For positive s, each input receives
+    G * (x_i - mu) / ((N - ddof) * s).
+    At zero variance the derivative is defined as zero, matching PyTorch.
+    Counts that do not exceed ddof follow NumPy's undefined-result rules.
+    """
 
     def forward(self, axis=None, ddof=0, keepdims=False):
         """Compute the corrected deviation over the selected dimensions."""
@@ -1459,7 +1772,14 @@ def empty_like(
 # ------------------------------- Tensor Class --------------------------------
 # -----------------------------------------------------------------------------
 class Copy(UnaryOp):
-    """Differentiable copying with independent output storage."""
+    """Differentiable copying with independent output storage.
+
+    Notes
+    -----
+    Forward copies the values without sharing mutable storage.
+    The copy is an identity map mathematically, so backward passes
+    G unchanged to the original tensor.
+    """
 
     def forward(self):
         """Copy the operand and preserve its graph connection."""
@@ -1544,6 +1864,16 @@ class Tensor:
     backward_fn : callable, default: None
         Backward function of self Tensor if it has been created using an
         operation.
+
+    Notes
+    -----
+    For an output y and incoming sensitivity G, backward computes the
+    gradient of sum_i G_i * y_i with respect to tracked graph inputs.
+    Leaf gradients accumulate across calls; intermediate gradients are
+    fresh for each call. Mutating saved operands or results invalidates
+    the original calculation and is detected during backward.
+    NumPy inputs retain their dtype unless explicitly overridden; ordinary
+    Python inputs default to float32.
     """
 
     __slots__ = [
@@ -1585,14 +1915,17 @@ class Tensor:
         op_name : str, optional
             Operation label for non-leaf tensors.
         """
+
         if op_name is not None and is_leaf:
             raise ValueError("An operation name cannot be assigned to a leaf")
+
         if dtype is None:
             dtype = (
                 value.dtype
                 if isinstance(value, (np.ndarray, np.generic))
                 else np.float32
             )
+
         self.value = np.array(value, dtype=dtype)
         self.dtype = self.value.dtype
         self.is_leaf = is_leaf
@@ -1606,10 +1939,12 @@ class Tensor:
     def _accumulate_gradient(self, gradient):
         """Add one derivative contribution in the receiving tensor's dtype."""
         values = np.asarray(gradient.numpy(), dtype=self.dtype)
+
         if values.shape != self.shape:
             raise GradientShapeError(
                 f"Wrong gradient shape {values.shape} for {self.shape}"
             )
+
         if self.gradient is None:
             self.gradient = Tensor(values, dtype=self.dtype)
         else:
@@ -1631,9 +1966,11 @@ class Tensor:
         return Tensor(self.value.copy(), dtype=self.dtype, is_leaf=True)
 
     def __iter__(self):
+        """Iterate over stored NumPy values without creating graph nodes."""
         return self.value.__iter__()  # should return tensors, not arrays
 
     def __setitem__(self, key, value):
+        """Assign values unless backward has already used this result."""
         if self.__backward_called:
             msg = (
                 "Can't modify Tensor when backwad has been already called. Use"
@@ -1642,10 +1979,11 @@ class Tensor:
             )
             raise InplaceModificationError(msg)
 
-        # TODO: not sure if this is right
+        # todo: not sure if this is right
         self.value.__setitem__(key, value)
 
     def __getitem__(self, key):
+        """Select indexed values with a differentiable scatter backward."""
         return OperationRunner(Slice, self).run(key)
 
     def __gt__(self, other):
@@ -1669,42 +2007,55 @@ class Tensor:
         return Tensor(self.value <= values, dtype=np.bool_)
 
     def __neg__(self):
+        """Return the differentiable elementwise negative."""
         return negative(self)
 
     def __truediv__(self, other):
+        """Divide this tensor by another tensor or numeric value."""
         return divide(self, other)
 
     def __rtruediv__(self, other):
+        """Divide a left-hand operand by this tensor."""
         return divide(other, self)
 
     def __add__(self, other):
+        """Add a tensor or numeric value to this tensor."""
         return add(self, other)
 
     def __radd__(self, other):
+        """Add this tensor to a left-hand operand."""
         return add(other, self)
 
     def __sub__(self, other):
+        """Subtract a tensor or numeric value from this tensor."""
         return subtract(self, other)
 
     def __rsub__(self, other):
+        """Subtract this tensor from a left-hand operand."""
         return subtract(other, self)
 
     def __pow__(self, exponent):
+        """Raise this tensor to a tensor or numeric exponent."""
         return power(self, exponent)
 
     def __rpow__(self, base):
+        """Raise a left-hand base to the power of this tensor."""
         return power(base, self)
 
     def __mul__(self, other):
+        """Multiply this tensor elementwise by another operand."""
         return multiply(self, other)
 
     def __rmul__(self, other):
+        """Multiply a left-hand operand elementwise by this tensor."""
         return multiply(other, self)
 
     def __matmul__(self, other):
+        """Compute a matrix product with this tensor on the left."""
         return matmul(self, other)
 
     def __rmatmul__(self, other):
+        """Compute a matrix product with this tensor on the right."""
         return matmul(other, self)
 
     def matmul(self, other, *args, **kwargs) -> "Tensor":
@@ -1756,15 +2107,19 @@ class Tensor:
         return abs(self, *args, **kwargs)
 
     def __repr__(self):
+        """Return a description of values and gradient-tracking state."""
         rpr_ = self.value.__repr__().replace("array", "Tensor")[:-1]
+
         if self.op_name is not None:
             func_name = f"{self.op_name}.Backward"
             rpr_ = f"{rpr_}, backward_fn=<{func_name}>)"
         else:
             rpr_ = f"{rpr_}, track_gradient={self.track_gradient})"
+
         return rpr_
 
     def __len__(self):
+        """Return the length of the leading input dimension."""
         return len(self.value)
 
     @property
@@ -1789,10 +2144,12 @@ class Tensor:
 
     @backward_called.setter
     def backward_called(self, val: bool):
+        """Set whether backward has already used this result."""
         self.__backward_called = val
 
     @property
     def T(self):
+        """Reverse the axis order while retaining the gradient connection."""
         return transpose(self)
 
     def zero_grad(self, criterion="none"):
@@ -1810,10 +2167,13 @@ class Tensor:
         ValueError
             If the clearing mode is unsupported.
         """
+
         if criterion not in {"none", "zero"}:
             raise ValueError(f"Unsupported criterion parameter: {criterion!r}")
+
         if not self.track_gradient:
             raise ZeroGradientError("This tensor does not track gradients")
+
         self.gradient = (
             None if criterion == "none" else Tensor(np.zeros_like(self.value))
         )
@@ -1837,6 +2197,7 @@ class Tensor:
         newshape: Union[int, Tuple[int]],
         order: Literal["C", "F", "A"] = "C",
     ) -> "Tensor":
+        """Reshape values with an inverse gradient map of the same order."""
         return reshape(self, newshape=newshape, order=order)
 
     def backward(self, gradient=None):
@@ -1856,18 +2217,22 @@ class Tensor:
         InplaceModificationError
             If an operand changed after its forward computation.
         """
+
         if not self.track_gradient:
             raise NullBackwardFunctionError(
                 "This tensor does not track gradients"
             )
+
         if gradient is None:
             gradient = Tensor(np.ones_like(self.value))
         elif not isinstance(gradient, Tensor):
             gradient = Tensor(gradient, dtype=self.dtype)
+
         if gradient.shape != self.shape:
             raise GradientShapeError(
                 f"Wrong gradient shape {gradient.shape} for {self.shape}"
             )
+
         if self.is_leaf:
             warnings.warn(
                 "Calling backward on a leaf tensor fills its gradient",
@@ -1875,17 +2240,23 @@ class Tensor:
             )
             self._accumulate_gradient(gradient)
             return
+
         sorted_tensors = topological_sort(self)
+
         for tensor in sorted_tensors:
             if not tensor.is_leaf:
                 tensor.gradient = None
+
         self.gradient = Tensor(gradient.numpy(), dtype=self.dtype)
+
         for tensor in reversed(sorted_tensors):
             if tensor.is_leaf or not tensor.track_gradient:
                 continue
+
             if tensor.backward_fn is None:
                 raise NullBackwardFunctionError(
                     "The tensor has no backward function"
                 )
+
             tensor.backward_fn()
             tensor.backward_called = True

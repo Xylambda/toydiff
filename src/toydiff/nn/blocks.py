@@ -32,6 +32,7 @@ class Module:
         value : Tensor or None
             Trainable tensor or an absent optional parameter.
         """
+
         if "_parameters" not in self.__dict__:
             raise AttributeError(
                 "Call Module.__init__ before registering parameters"
@@ -53,15 +54,18 @@ class Module:
 
     def parameters(self):
         """Yield each parameter once in stable registration order."""
+
         for _, parameter in self.named_parameters():
             yield parameter
 
     def _walk_parameters(self, prefix, seen_parameters, seen_modules):
         """Traverse actual child modules without rewriting their registries."""
+
         if id(self) in seen_modules:
             return
 
         seen_modules.add(id(self))
+
         for name, parameter in self._parameters.items():
             if parameter is not None and id(parameter) not in seen_parameters:
                 seen_parameters.add(id(parameter))
@@ -85,6 +89,7 @@ class Module:
 
     def zero_grad(self, criterion="none"):
         """Clear the gradients of all parameters using the requested mode."""
+
         for parameter in self.parameters():
             parameter.zero_grad(criterion)
 
@@ -117,9 +122,12 @@ class Module:
             If a value cannot be cast to the parameter dtype safely by kind.
         """
         parameters = dict(self.named_parameters())
+
         if parameters.keys() != named_params_dict.keys():
             raise ValueError("Saved parameter names do not match the model")
+
         prepared = []
+
         for name, parameter in parameters.items():
             value = named_params_dict[name]
             data = (
@@ -127,6 +135,7 @@ class Module:
                 if isinstance(value, Tensor)
                 else np.asarray(value)
             )
+
             if data.shape != parameter.shape:
                 raise ValueError(f"Wrong shape for parameter {name!r}")
 
@@ -146,7 +155,17 @@ class Module:
 
 
 class Linear(Module):
-    """Linear transformation over the last dimension of an input tensor."""
+    """Linear transformation over the last dimension of an input tensor.
+
+    Notes
+    -----
+    For inputs X with shape (..., in_features), weights W have shape
+    (out_features, in_features) and Y = X @ W.T + b.
+    The optional bias b has shape (out_features,) and broadcasts over
+    all leading dimensions. Given incoming gradient G, dX = G @ W;
+    dW sums G.T @ X over batch positions, and db sums G over those
+    positions. Initial weights and biases use standard normal samples.
+    """
 
     def __init__(self, in_features, out_features, bias=False):
         """Create a weight matrix and an optional output bias."""
@@ -158,13 +177,16 @@ class Linear(Module):
             randn((out_features,), track_gradient=True) if bias else None
         )
         self.register_parameter("weight", self.weights)
+
         if bias:
             self.register_parameter("bias", self.bias)
 
     def forward(self, tensor):
         """Apply the same linear transformation to every leading input index."""
+
         if self.bias is None:
             return matmul(tensor, self.weights.T)
+
         return fma(tensor, self.weights.T, self.bias)
 
     def __repr__(self):

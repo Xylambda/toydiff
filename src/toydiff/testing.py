@@ -23,6 +23,7 @@ def generate_input(shape, n_tensors=1):
     list of tuple
         Independent tensors with matching float32 values and tracking enabled.
     """
+
     if not isinstance(n_tensors, (int, np.integer)) or n_tensors < 0:
         raise ValueError("n_tensors must be a nonnegative integer")
 
@@ -35,6 +36,8 @@ def generate_input(shape, n_tensors=1):
         return tensor, torch_tensor
 
     tensors = []
+
     for _ in range(n_tensors):
         tensors.append(create(shape))
+
     return tensors

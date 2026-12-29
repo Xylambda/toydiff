@@ -31,6 +31,7 @@ def topological_sort(last: "Tensor") -> List["Tensor"]:
     visited = set()
 
     def _topological_sort(node):
+        """Visit each parent before its dependent node exactly once."""
         if node not in visited:
             visited.add(node)
 
@@ -45,6 +46,7 @@ def topological_sort(last: "Tensor") -> List["Tensor"]:
 
 
 def draw_graph(last_node: "Tensor"):
+    """Report that graph drawing is not implemented."""
     raise NotImplementedError("Not implement func")
 
 
@@ -63,11 +65,11 @@ def gradient_collapse(
     See References to know the author of this code.
 
     Parameters
-    ---------
+    ----------
     data_a : numpy.ndarray
     data_b : numpy.ndarray
-    gradient : numpy.ndarray
-        Incoming gradient of the operations.
+    gradient_a, gradient_b : numpy.ndarray
+        Uncollapsed contributions for the first and second operands.
 
     Returns
     -------
@@ -103,13 +105,17 @@ def _sum_to_shape(gradient, shape):
         Gradient reduced to the original operand dimensions.
     """
     values = np.asarray(gradient)
+
     while values.ndim > len(shape):
         values = values.sum(axis=0)
+
     axes = tuple(
         axis
         for axis, size in enumerate(shape)
         if size == 1 and values.shape[axis] != 1
     )
+
     if axes:
         values = values.sum(axis=axes, keepdims=True)
+
     return values.reshape(shape)

@@ -7,13 +7,20 @@ versioning history and are retained for reference.
 
 ### Added
 
-- Expanded the suite to 698 repeatable cases comparing library values and
+- Expanded the suite to 699 repeatable cases comparing library values and
   gradients with PyTorch, including a complete training loop. All cases
   pass, with 98.39% statement coverage and 97.13% branch coverage.
 - Coverage for tensor behavior, broadcasting, reductions, neural network
   layers, losses, optimizers, initialization, and supporting utilities.
 - Agent instructions to keep this changelog current and create Markdown
   files only when explicitly requested. Findings are reported in chat.
+- A CPU benchmark for addition and matrix multiplication over configurable
+  matrix sizes, with forward and complete forward/backward timings,
+  correctness checks, warmups, medians, ratios, and optional CSV output.
+- A benchmark command integration test checking every requested case and
+  validating the exported measurements without fixed speed expectations.
+- Mathematical notes beside operations, layers, losses, optimizers, and
+  initializers, covering formulas, gradients, shapes, and edge conventions.
 
 ### Fixed
 
@@ -45,6 +52,10 @@ versioning history and are retained for reference.
 - Model state dictionaries use hierarchical names and independent tensor
   snapshots. Probability-target cross entropy defaults to class axis one
   for batches and axis zero for unbatched inputs.
+- Clarified agent rules for authorization, mathematical explanations,
+  whitespace, benchmark fairness, and pull request titles and messages.
+- Applied source docstring, comment, and control-flow spacing conventions
+  without changing library computation.
 
 ## 0.0.0 — 2026-12-29
 
