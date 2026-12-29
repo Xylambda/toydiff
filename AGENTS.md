@@ -14,10 +14,15 @@ SciPy, with basic neural network support and PyTorch reference tests.
 | `examples/`, `profiling/` | Usage examples and performance tools |
 | `pyproject.toml` | Packaging, dependencies, and tool configuration |
 | `uv.lock`, `.python-version` | Locked dependencies and local Python version |
+| `CHANGELOG.md` | Release history and unreleased changes |
 
 ## Working together
 
 - Change code only when the user explicitly requests it.
+- Do not create Markdown files unless the user explicitly requests them.
+  Report findings directly in chat.
+- Update `CHANGELOG.md` whenever behavior, dependencies, public APIs, or
+  meaningful tests change. Record work under `Unreleased` until released.
 - Explain ideas in clear, everyday language, with the care and curiosity of
   a science communicator such as Carl Sagan. Avoid jargon.
 - Set up dependencies with `uv sync --all-extras`, then activate the local
@@ -43,6 +48,39 @@ SciPy, with basic neural network support and PyTorch reference tests.
 
 ## Formatting and validation
 
+- Follow PEP8 conventions.
+- Don't clutter code.
+- Leave space between flow control primitives. Example:
+  ```python
+  # DONT
+  if data.shape != parameter.shape:
+      raise ValueError(f"Wrong shape for parameter {name!r}")
+  if not np.can_cast(
+      data.dtype, parameter.dtype, casting="same_kind"
+  ):
+      raise TypeError(f"Unsupported dtype for parameter {name!r}")
+  ```
+  Instead
+  ```python
+  # YES
+  if data.shape != parameter.shape:
+      raise ValueError(f"Wrong shape for parameter {name!r}")
+
+  if not np.can_cast(
+      data.dtype, parameter.dtype, casting="same_kind"
+  ):
+      raise TypeError(f"Unsupported dtype for parameter {name!r}")
+  ```
+
+- Avoid writing code like this:
+  ```python
+      axes = [a for a in
+        some_list if x > 5]
+  ```
+  Use this instead when possible unless line-length is greater than 79
+  ```python
+      axes = [a for a in some_list if x > 5]
+  ```
 - Format changed Python files with `black -l 79 <paths>`.
 - Check changed Python files with `ruff check <paths>`.
 - Test changes with pytest. Run relevant tests first, then the full suite

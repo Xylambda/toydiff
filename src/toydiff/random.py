@@ -3,6 +3,7 @@ Pseudo-random numbers generator.
 
 Functions are just wrappers aroung numpy random API.
 """
+
 from typing import Tuple
 
 import numpy as np
@@ -30,7 +31,9 @@ def rand(shape: Tuple[int], track_gradient: bool = False) -> Tensor:
     toydiff.Tensor
         Generated tensor.
     """
-    return Tensor(np.random.rand(*shape), track_gradient=track_gradient)
+    return Tensor(
+        np.random.rand(*shape), dtype=np.float32, track_gradient=track_gradient
+    )
 
 
 def randn(shape: Tuple[int], track_gradient: bool = False) -> Tensor:
@@ -54,4 +57,8 @@ def randn(shape: Tuple[int], track_gradient: bool = False) -> Tensor:
     toydiff.Tensor
         Generated tensor.
     """
-    return Tensor(np.random.randn(*shape), track_gradient=track_gradient)
+    return Tensor(
+        np.random.randn(*shape),
+        dtype=np.float32,
+        track_gradient=track_gradient,
+    )
