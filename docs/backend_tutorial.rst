@@ -109,6 +109,24 @@ The backend supplies the numerical write, while the engine updates its counter.
 These method excerpts belong inside ``ListBackend``. Use the complete file
 when running the tutorial; the excerpts are not separate programs.
 
+Numerical functions must return the backend's array storage type, even for
+one number. A Python number or immutable library scalar is not enough: a
+scalar tensor must still support assignment, copying, and export as an array.
+
+For example, NumPy can return ``np.float32`` from a sum. Its adapter converts
+that result to a zero-dimensional array with ``np.asarray``. An existing array
+passes through without another copy:
+
+.. literalinclude:: ../src/toydiff/backends/numpy.py
+   :language: python
+   :pyobject: _array_result
+
+The engine can then wrap that array directly. It does not convert it again.
+Public ``Tensor(...)`` construction still copies input values; this trusted
+internal route is only for arrays the backend has already prepared. Backends
+must also keep public operation results independently writable where the API
+requires it, rather than returning an unsafe alias to an existing tensor.
+
 The backend must not ask another library to record gradients. For example,
 the included PyTorch backend runs its operations with PyTorch's autograd off.
 toydiff keeps its own history.

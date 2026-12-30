@@ -3,12 +3,34 @@
 from __future__ import annotations
 
 import math
+from functools import partial
 from typing import Any, Callable
 
 import numpy as np
 from scipy.special import expit, log_softmax, softmax
 
 from toydiff.dtypes import DType, as_dtype
+
+
+def _array_result(
+    function: Callable[..., Any], *args: Any, **kwargs: Any
+) -> np.ndarray:
+    """Keep scalar numerical results in writable NumPy array storage.
+
+    Parameters
+    ----------
+    function : callable
+        Array-producing backend function. Assignment functions are not wrapped.
+    *args, **kwargs : object
+        Values and options forwarded unchanged to the function.
+
+    Returns
+    -------
+    numpy.ndarray
+        The original array, or a zero-dimensional array for a scalar result.
+        Existing arrays are not copied.
+    """
+    return np.asarray(function(*args, **kwargs))
 
 
 class NumPyBackend:
@@ -43,6 +65,15 @@ class NumPyBackend:
             uniform=self.uniform,
             normal=self.normal,
         )
+
+        self.kernels = {
+            name: (
+                partial(_array_result, function)
+                if name != "setitem"
+                else function
+            )
+            for name, function in self.kernels.items()
+        }
 
         self.backward_kernels = dict.fromkeys(
             "negative exp log sin cos tan tanh sigmoid absolute sign".split(),

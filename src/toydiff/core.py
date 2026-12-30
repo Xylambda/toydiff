@@ -189,14 +189,15 @@ class Tensor:
 
         Notes
         -----
-        The caller supplies an array that this tensor may safely use directly.
-        This method sets up tensor state; the operation chooses the gradient
-        rule separately.
+        The caller supplies a backend array that this tensor may safely use
+        directly. This internal constructor does not convert values or make
+        copies. Backends must normalize scalar results to their array storage
+        type. Public Tensor construction still copies and validates inputs.
+        The operation chooses the gradient rule separately.
         """
         result = cls.__new__(cls)
         result.backend = backend
-        kind = backend.dtype(data)
-        result._data = backend.array(data, kind, copy=False)
+        result._data = data
         result._initialize_graph(tracking, op_name)
         return result
 

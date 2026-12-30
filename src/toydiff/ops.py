@@ -353,8 +353,9 @@ def apply(operation: str, *values: Any, **attributes: Any) -> Tensor:
     Notes
     -----
     Convert inputs, choose a common dtype, and check shapes before calling the
-    backend. Only options understood by the operation are accepted. The
-    condition passed to ``where`` stays boolean.
+    backend. A single Tensor takes the direct input path; arrays already in
+    the chosen dtype are reused. Only supported operation options are accepted.
+    The condition passed to ``where`` stays boolean.
 
     Examples
     --------
@@ -380,12 +381,15 @@ def apply(operation: str, *values: Any, **attributes: Any) -> Tensor:
         requested = mask.backend if isinstance(mask, Tensor) else None
         inputs, backend = _inputs((left, right), backend=requested)
         condition = _as_tensor(mask, backend, DType.bool)._cast(DType.bool)
+    elif len(values) == 1 and isinstance(values[0], Tensor):
+        inputs, backend = values, values[0].backend
     else:
         inputs, backend = _inputs(values)
 
-    if operation != "concatenate":
+    if len(inputs) > 1 and operation != "concatenate":
         _validate_shapes(operation, inputs)
-    dtype: DType = inputs[0].dtype
+    input_dtype: DType = inputs[0].dtype
+    dtype = input_dtype
 
     for tensor in inputs[1:]:
         dtype = promote(dtype, tensor.dtype)
@@ -406,9 +410,17 @@ def apply(operation: str, *values: Any, **attributes: Any) -> Tensor:
         if operation == "mean" and count == 0:
             warnings.warn("Mean of empty slice", RuntimeWarning, stacklevel=2)
 
-    data = [
-        backend.array(tensor._data, dtype, copy=False) for tensor in inputs
-    ]
+    if len(inputs) == 1 and dtype == input_dtype:
+        data = [inputs[0]._data]
+    else:
+        data = [
+            (
+                tensor._data
+                if tensor.dtype == dtype
+                else backend.array(tensor._data, dtype, copy=False)
+            )
+            for tensor in inputs
+        ]
 
     if condition is not None:
         inputs = (condition, *inputs)
@@ -424,16 +436,21 @@ def apply(operation: str, *values: Any, **attributes: Any) -> Tensor:
         accumulator = DType.uint64 if dtype.startswith("uint") else DType.int64
         output = backend.array(output, accumulator, copy=False)
 
+    grad_enabled = is_grad_enabled()
     tracking = (
-        is_grad_enabled()
+        grad_enabled
         and operation not in _COMPARISONS
-        and any(t.track_gradient for t in inputs)
+        and (
+            inputs[0].track_gradient
+            if len(inputs) == 1
+            else any(t.track_gradient for t in inputs)
+        )
     )
     result = Tensor._from_data(
         output,
         backend,
         tracking=tracking,
-        op_name=operation if is_grad_enabled() else None,
+        op_name=operation if grad_enabled else None,
     )
 
     if tracking:

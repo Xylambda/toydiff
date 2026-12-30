@@ -136,11 +136,16 @@ also cover the smaller sizes. All times are milliseconds.
 .. include:: benchmark_results.inc
 
 With NumPy storage at n=512, training ratios ranged from
-0.49 for tanh to 2.38 for sigmoid.
+0.48 for tanh to 2.44 for sigmoid.
 With PyTorch storage at n=512, training ratios ranged from
-1.05 for softmax to 2.20 for multiply.
+1.06 for tanh to 2.08 for multiply.
 These ratios describe this run on this machine, rather than a fixed cost for
 the library. Smaller inputs still spend much of their time on Python work.
+
+The forward path now reuses arrays whose dtype matches and wraps prepared
+backend results directly. A single Tensor input also avoids general operand
+conversion. The NumPy adapter prepares scalar results as writable arrays;
+public tensor construction still copies its inputs.
 
 The current run uses specialized backward implementations for all logical
 operations on both built-in backends. These call array functions directly;

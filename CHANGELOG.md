@@ -5,6 +5,13 @@ versioning history and are retained for reference.
 
 ## Unreleased
 
+- Reuse backend arrays when their dtype matches and wrap prepared results
+  directly, avoiding repeated internal conversions. Public tensor construction
+  still copies inputs; NumPy scalar results become writable arrays in the adapter.
+- Use a common direct path for single-Tensor operations while preserving axis,
+  option, dtype, tracking, and mutation checks.
+- Add 142 approved forward-path cases without modifying existing tests.
+
 - Add specialized NumPy and PyTorch backward implementations for all 32 logical
   derivative rules, including reductions, matrix products, normalization,
   shape changes, and indexing. Preserve the shared formulas for other backends.

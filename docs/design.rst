@@ -19,6 +19,15 @@ and their derivatives. ``execution.py`` chooses a backend function or a
 calculation made from simpler operations. ``backends/`` stores the
 library-specific array code.
 
+For a single Tensor input, the operation uses its backend and array directly
+when the dtype already matches. Other inputs use the general conversion path.
+Axis, option, and tracking checks remain shared between the two routes.
+
+Backend results are wrapped directly too. Each backend must return its array
+storage type, including for scalars. The NumPy adapter turns immutable scalar
+results into writable zero-dimensional arrays. Public tensor construction
+continues to copy input values.
+
 The engine passes arrays to the backend without inspecting their elements.
 This lets another array library replace NumPy without rewriting the
 calculation history or derivative rules.
