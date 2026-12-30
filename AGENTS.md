@@ -1,6 +1,6 @@
 # Agent guide
 
-Toydiff is a small CPU library for arrays, derivatives, and neural networks.
+toydiff is a small CPU library for arrays, derivatives, and neural networks.
 NumPy/SciPy is the default backend; PyTorch is optional.
 
 ## Repository map
@@ -24,9 +24,20 @@ NumPy/SciPy is the default backend; PyTorch is optional.
 - Change implementation code only when the user asks. Preserve unrelated edits.
 - Create Markdown files only when requested. Put reports in chat.
 - Update the changelog for meaningful code, API, dependency, or test changes.
+- Write the project name as `toydiff` in prose and labels. Keep public Python
+  identifiers unchanged.
 - Write short sentences with familiar words. Explain necessary technical terms.
   Teach with small examples. Keep internal details out of the README; explain
   them in the design guide. Avoid repeated caveats and dense lists.
+- Explain ideas step by step, starting with what the reader already knows.
+  Introduce one new idea at a time; explain an example's result before adding
+  the next step. Use a patient science-teaching voice, like Carl Sagan.
+- Prefer concrete subjects and plain verbs. Avoid compressed technical
+  phrasing, slogans, and language intended to sound impressive. Define terms
+  before using them. Vary sentence and paragraph length to suit the thought;
+  do not force every paragraph into the same template.
+- Break tutorials into short runnable steps with expected results. Keep full
+  runnable examples alongside them. Read the prose aloud before finishing.
 - Activate the local environment: `source .venv/bin/activate`.
   Install missing dependencies with `uv sync --all-extras --inexact`.
 
@@ -45,7 +56,7 @@ NumPy/SciPy is the default backend; PyTorch is optional.
   wrappers should refer to it rather than repeat it.
 - Start comments with lowercase text. Explain intent, not obvious expressions.
 - Keep array-library imports inside backends or explicit conversion/test helpers.
-  Backend functions must leave gradient calculation to Toydiff.
+  Backend functions must leave gradient calculation to toydiff.
 
 ## Checks
 
@@ -62,10 +73,11 @@ NumPy/SciPy is the default backend; PyTorch is optional.
   inputs early. Add a useful regression test and fix the code when authorized.
 - Keep existing tests unchanged during internal refactors unless the public API
   changes. Run affected tests, then the full suite for shared code changes.
-- Build docs with `sphinx-build -W -b html docs docs/_build/html`.
+- Always rebuild HTML after documentation, theme, or documented API changes:
+  `sphinx-build -W -b html docs docs/_build/html`. Use the Shibuya theme.
   Check that examples run and equations render. Never commit generated HTML.
 - After implementation or profiling changes, rerun benchmarks and update the
-  README plot and its reference settings. Keep Matplotlib optional.
+  benchmark guide, plots, and reference settings; keep the README link current. Keep Matplotlib optional.
 - Compare equivalent inputs, dtypes, devices, tracking, and thread settings in
   benchmarks. Warm up, repeat measurements, and explain what is timed.
 - Report completed checks, failures, and checks that could not run.

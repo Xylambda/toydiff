@@ -1,4 +1,4 @@
-Using Toydiff
+Using toydiff
 *************
 
 Install and activate
@@ -79,7 +79,7 @@ creating your tensors and model:
        print(x.gradient.tolist())  # [4.0]
 
 NumPy is the default. PyTorch needs the optional dependency, installed with
-``pip install '.[torch]'``. Toydiff calculates gradients on both backends.
+``pip install '.[torch]'``. toydiff calculates gradients on both backends.
 
 The context affects new tensors. Existing tensors stay on their original
 backend. Use ``x.to_backend("torch")`` to make a copy on another backend.
@@ -127,5 +127,5 @@ match. Integer storage rejects floating-point assignments to avoid truncation.
 ``detach()`` makes a separate copy with no gradient history. ``copy()`` makes
 a separate copy that still passes gradients to the original.
 
-Do not change values needed by a pending backward call. Toydiff records write counters
+Do not change values needed by a pending backward call. toydiff records write counters
 to detect such edits and raises an error before adding any gradients.

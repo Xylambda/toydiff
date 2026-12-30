@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 
 def topological_sort(last: Tensor) -> list[Tensor]:
-    """Return parents before their users without Python recursion limits.
+    """Visit inputs before the results that depend on them.
 
     Parameters
     ----------
@@ -73,7 +73,7 @@ def draw_graph(last_node: Tensor) -> None:
 def gradient_collapse(
     data_a: Any, data_b: Any, gradient_a: Any, gradient_b: Any
 ) -> tuple[Any, Any]:
-    """Return legacy NumPy gradients after summing broadcast repetitions.
+    """Sum gradients across dimensions where input values were repeated.
 
     This is an explicit host-array conversion helper. The engine uses the same
     shape rule directly on tensors, without exporting numerical data.

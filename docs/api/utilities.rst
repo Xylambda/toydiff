@@ -13,7 +13,7 @@ Graph drawing is a placeholder and raises NotImplementedError.
 Comparison inputs
 -----------------
 
-The testing helper creates matching Toydiff and PyTorch inputs.
+The testing helper creates matching toydiff and PyTorch inputs.
 
 .. automodule:: toydiff.testing
    :members:
@@ -23,3 +23,8 @@ Errors
 
 .. automodule:: toydiff.exceptions
    :members:
+
+Check a derivative numerically
+------------------------------
+
+.. autofunction:: toydiff.gradcheck.gradcheck

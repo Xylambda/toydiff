@@ -19,7 +19,7 @@ __all__ = [
 
 
 def relu(tensor: Tensor) -> Tensor:
-    r"""Rectify values with a zero derivative at the origin.
+    r"""Replace negative values with zero.
 
     Parameters
     ----------
@@ -70,7 +70,7 @@ def softmax(
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
 ) -> Tensor:
-    r"""Normalize scores along selected axes, retaining the input shape.
+    r"""Turn scores into probabilities along the chosen dimensions.
 
     Parameters
     ----------
@@ -116,7 +116,7 @@ def log_softmax(
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
 ) -> Tensor:
-    r"""Compute stable log probabilities with the same axis rules as softmax.
+    r"""Calculate log probabilities along the chosen dimensions.
 
     Parameters
     ----------
@@ -192,7 +192,7 @@ def softmin(
 
 
 def tanh(tensor: Tensor) -> Tensor:
-    r"""Return stable hyperbolic tangent, including saturated finite inputs.
+    r"""Calculate hyperbolic tangent without overflowing for large inputs.
 
     Parameters
     ----------
@@ -225,7 +225,7 @@ def _reduce_loss(
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
 ) -> Tensor:
-    """Apply one supported reduction to elementwise loss values.
+    """Combine individual errors into a sum or mean, or leave them separate.
 
     Parameters
     ----------
@@ -265,7 +265,7 @@ def mse_loss(
     keepdims: bool = False,
     reduction: str = "mean",
 ) -> Tensor:
-    r"""Reduce squared prediction errors over the requested axes.
+    r"""Calculate the squared difference between predictions and targets.
 
     Parameters
     ----------
@@ -316,7 +316,7 @@ def mae_loss(
     keepdims: bool = False,
     reduction: str = "mean",
 ) -> Tensor:
-    r"""Reduce absolute prediction errors with zero derivative at zero error.
+    r"""Calculate the absolute difference between predictions and targets.
 
     Parameters
     ----------
@@ -367,7 +367,7 @@ def cross_entropy_loss(
     keepdims: bool = False,
     reduction: str = "mean",
 ) -> Tensor:
-    r"""Compute cross entropy for probability targets matching the score shape.
+    r"""Measure how well class scores match target probabilities.
 
     Parameters
     ----------

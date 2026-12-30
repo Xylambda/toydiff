@@ -1,4 +1,4 @@
-"""Store CPU arrays in PyTorch; calculate gradients with Toydiff."""
+"""Store CPU arrays in PyTorch; calculate gradients with toydiff."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from toydiff.dtypes import DType, as_dtype
 
 
 class TorchBackend:
-    """Store CPU arrays in PyTorch; let Toydiff calculate gradients."""
+    """Store CPU arrays in PyTorch; let toydiff calculate gradients."""
 
     name = "torch"
 
@@ -34,6 +34,7 @@ class TorchBackend:
         }
         self.kernels.update(
             sum=self.sum,
+            concatenate=self.concatenate,
             max=self.max,
             min=self.min,
             reshape=self.reshape,
@@ -573,6 +574,23 @@ class TorchBackend:
             requested dimensions and dtype.
         """
         return torch.randn(tuple(shape), dtype=getattr(torch, str(dtype)))
+
+    def concatenate(self, *data: torch.Tensor, axis: int = 0) -> torch.Tensor:
+        """Join backend arrays along one existing dimension.
+
+        Parameters
+        ----------
+        *data : torch.Tensor
+            Arrays with matching shapes outside axis.
+        axis : int, optional
+            Dimension to join.
+
+        Returns
+        -------
+        torch.Tensor
+            Joined array in separate storage.
+        """
+        return torch.cat(data, dim=axis)
 
 
 def create_backend() -> TorchBackend:

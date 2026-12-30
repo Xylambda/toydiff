@@ -30,6 +30,7 @@ class NumPyBackend:
         }
         self.kernels.update(
             sigmoid=expit,
+            concatenate=self.concatenate,
             softmax=softmax,
             log_softmax=log_softmax,
             slice=self.slice,
@@ -82,7 +83,7 @@ class NumPyBackend:
         return tuple(data.shape)
 
     def dtype(self, data: np.ndarray) -> DType:
-        """Translate array shape and dtype into a dtype.
+        """Read the array's dtype.
 
         Parameters
         ----------
@@ -408,6 +409,23 @@ class NumPyBackend:
             requested dimensions and dtype.
         """
         return np.asarray(np.random.standard_normal(shape), dtype=dtype)
+
+    def concatenate(self, *data: np.ndarray, axis: int = 0) -> np.ndarray:
+        """Join backend arrays along one existing dimension.
+
+        Parameters
+        ----------
+        *data : np.ndarray
+            Arrays with matching shapes outside axis.
+        axis : int, optional
+            Dimension to join.
+
+        Returns
+        -------
+        np.ndarray
+            Joined array in separate storage.
+        """
+        return np.concatenate(data, axis=axis)
 
 
 def create_backend() -> NumPyBackend:

@@ -104,7 +104,7 @@ class Tensor:
         *,
         backend: str | Backend | None = None,
     ) -> None:
-        """Normalize metadata and create independent array storage.
+        """Check the requested shape and number type, then copy the values.
 
         Parameters
         ----------
@@ -273,7 +273,7 @@ class Tensor:
 
     @property
     def dtype(self) -> DType:
-        """Read dtype metadata from the actual backend array.
+        """Read the number type from the stored array.
 
         Returns
         -------
@@ -284,7 +284,7 @@ class Tensor:
 
     @property
     def shape(self) -> tuple[int, ...]:
-        """Read shape metadata without exporting values.
+        """Read the array shape without copying its values.
 
         Returns
         -------
@@ -295,7 +295,7 @@ class Tensor:
 
     @property
     def ndim(self) -> int:
-        """Return the number of logical dimensions.
+        """Return the number of dimensions.
 
         Returns
         -------
@@ -427,7 +427,7 @@ class Tensor:
         return result
 
     def detach(self) -> Tensor:
-        """Copy values into an independent untracked leaf on the same backend.
+        """Copy values into a tensor that starts a new calculation history.
 
         Returns
         -------
@@ -450,7 +450,7 @@ class Tensor:
         return self._from_data(self.backend.copy(self._data), self.backend)
 
     def _cast(self, dtype: Any) -> Tensor:
-        """Return an untracked same-backend cast for gradient and state storage.
+        """Convert values for gradient storage without recording a calculation.
 
         Parameters
         ----------
@@ -867,7 +867,7 @@ class Tensor:
         kernel(self._data, key, value._data)
 
     def __repr__(self) -> str:
-        """Describe metadata without forcing a host data transfer.
+        """Describe the tensor without converting its stored values.
 
         Returns
         -------
@@ -1554,6 +1554,7 @@ from toydiff.ops import (  # noqa: E402
     abs,
     add,
     apply,
+    concatenate,
     cos,
     cosh,
     divide,
@@ -1578,17 +1579,24 @@ from toydiff.ops import (  # noqa: E402
     sign,
     sin,
     sinh,
+    squeeze,
+    stack,
     std,
     subtract,
     sum,
     tan,
     transpose,
+    unsqueeze,
     zeros,
     zeros_like,
 )
 
 __all__ = [
     "Tensor",
+    "concatenate",
+    "stack",
+    "squeeze",
+    "unsqueeze",
     "abs",
     "add",
     "cos",

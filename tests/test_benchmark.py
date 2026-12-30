@@ -50,5 +50,5 @@ def test_speed_benchmark_command(tmp_path):
         assert toy_ms > 0 and torch_ms > 0
         assert float(row["ratio"]) == pytest.approx(toy_ms / torch_ms)
 
-    assert "ratio = Toydiff / PyTorch" in completed.stdout
+    assert "ratio = toydiff / PyTorch" in completed.stdout
     assert "Saved 8 measurements" in completed.stdout

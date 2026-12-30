@@ -1,121 +1,185 @@
-How gradients and edits work
-****************************
+Finding a gradient, one step at a time
+**************************************
 
-Forward remembers the calculation
----------------------------------
+Suppose we square two numbers and add the results. We know how to calculate
+that answer. Now we want to know how much the answer would change if we
+changed either number a little.
 
-For ``y = x * x``, Toydiff keeps references to the input arrays and the
-multiplication rule. Backward uses the chain rule:
+That is what a gradient tells us. Let's find one, then see why changing an
+input halfway through the work can cause trouble.
 
-.. math::
+1. Start with two numbers
+-------------------------
 
-   y=x^2,\qquad \frac{dy}{dx}=2x.
-
-When several paths reach one input, their gradients are added. Leaf gradients
-also add up across backward calls; clear them before a fresh training step.
-
-Follow a complete calculation
------------------------------
-
-Run this example from the repository's activated environment. It works with
-both backends; change "numpy" to "torch" to try the other one.
+Run the snippets on this page in order, in the same Python session.
 
 .. code-block:: python
 
    import toydiff as tdf
    from toydiff.exceptions import InplaceModificationError
 
-   with tdf.use_backend("numpy"):
-       x = tdf.Tensor([2.0, 3.0], track_gradient=True)
-       squares = x * x
-       loss = squares.sum()
-       print(loss.tolist())                # 13.0
+   x = tdf.Tensor([2.0, 3.0], track_gradient=True)
 
-       loss.backward()
-       print(x.gradient.tolist())          # [4.0, 6.0]
+``track_gradient=True`` asks toydiff to remember calculations involving x.
+It does not calculate a derivative yet. Turning tracking on later does not
+change calculations that already ran.
 
-       loss.backward()
-       print(x.gradient.tolist())          # [8.0, 12.0]
-       x.zero_grad()
-
-       exported = x.numpy()
-       exported[0] = 100.0
-       print(x.tolist())                   # [2.0, 3.0]
-
-       old_loss = (x * x).sum()
-       x.assign([4.0, 5.0])
-       try:
-           old_loss.backward()
-       except InplaceModificationError:
-           print("Values changed; calculate a new loss.")
-       print(x.gradient is None)           # True
-
-       new_loss = (x * x).sum()
-       new_loss.backward()
-       print(new_loss.tolist())            # 41.0
-       print(x.gradient.tolist())          # [8.0, 10.0]
-
-For the first loss, each square contributes a derivative of :math:`2x`.
-The sum sends a weight of one to each square. Calling backward again adds
-the same contribution. Clearing the gradient gives us a fresh start.
-
-Editing the exported NumPy copy changes nothing inside x. By contrast,
-assign changes x and its write counter. The old loss then fails before any
-gradient is filled. A new forward calculation uses the new values safely.
-
-A small training loop
+2. Calculate a result
 ---------------------
-
-An optimizer follows the same order: calculate, differentiate, then update.
-Here we learn the single weight in :math:`y=wx` for the target :math:`y=2x`.
 
 .. code-block:: python
 
-   with tdf.use_backend("numpy"):
-       weight = tdf.Tensor([0.0], track_gradient=True)
-       inputs = tdf.Tensor([1.0, 2.0, 3.0])
-       targets = 2 * inputs
+   squares = x * x
+   loss = squares.sum()
+   print(loss.tolist())  # 13.0
 
-       for _ in range(50):
-           weight.zero_grad()
-           loss = ((weight * inputs - targets) ** 2).mean()
-           loss.backward()
-           weight.assign(weight.detach() - 0.1 * weight.gradient)
+The squares are 4 and 9, so their sum is 13. Here ``loss`` is just a name
+for the result we will differentiate. In a training example, it would measure
+how far the model's answers are from the targets.
 
-       print(round(weight.tolist()[0], 4))  # 2.0
+3. Ask how the result changes
+-----------------------------
 
-Each iteration builds a new loss after the weight update. The old loss
-must not be reused, since its recorded weight counter is out of date.
-``detach()`` makes the update independent of the earlier calculation.
+.. code-block:: python
 
-Count writes instead of comparing arrays
-----------------------------------------
+   loss.backward()
+   print(x.gradient.tolist())  # [4.0, 6.0]
 
-Every tensor starts with a write counter of zero. Assigning values, indexed
-assignment, or replacing ``value`` increases it. Each operation remembers
-its inputs' counters. Before backward changes any gradients, it checks that
-all remembered counters still match. If one differs, the calculation is stale
-and backward raises an error.
+Why 4 and 6? The derivative of a square is twice its input:
 
-This compares small integers rather than reading every array element. It
-also lets saved calculations retain array references instead of full copies.
-A write counts even when it restores the same numerical value.
+.. math::
 
-Keep edits visible
-------------------
+   L=x_1^2+x_2^2,\qquad
+   \frac{\partial L}{\partial x_1}=2x_1=4,\qquad
+   \frac{\partial L}{\partial x_2}=2x_2=6.
 
-``numpy()`` and the ``value`` getter return independent copies. Editing an
-export cannot secretly change a tensor. To change it, use ``assign(values)``,
-indexed assignment, or the ``value`` setter. Private storage and direct backend
-calls are implementation details; modifying them bypasses these safeguards.
+For a very small change to the first number, the loss changes by about four
+times as much. For the second number, it changes by about six times as much.
 
-For training, call backward first, then update the weights. The next forward
-calculation records their new counters. Do not reuse an old calculation after
-changing its inputs.
+toydiff gets these answers by working back through the calculation. The sum
+passes a gradient of one to each square. Each square then multiplies that
+one by twice its input. ``x.gradient`` stores the answers.
 
-Limits
-------
+4. Clear a gradient before starting fresh
+-----------------------------------------
 
-Toydiff calculates first derivatives. It does not record backward itself for
-higher derivatives. NumPy and PyTorch storage use the same gradient rules.
-Only inputs marked for tracking during forward receive contributions.
+Gradients add up. If we call backward a second time on the same calculation,
+we get another contribution of 4 and 6:
+
+.. code-block:: python
+
+   loss.backward()
+   print(x.gradient.tolist())  # [8.0, 12.0]
+   x.zero_grad()
+   print(x.gradient is None)   # True
+
+Adding contributions is useful when several calculations use the same
+parameter. For a fresh training step, clear the old gradient first.
+
+5. Change an exported copy
+--------------------------
+
+Sometimes you want to inspect values using NumPy. toydiff gives you a copy:
+
+.. code-block:: python
+
+   exported = x.numpy()
+   exported[0] = 100.0
+   print(x.tolist())  # [2.0, 3.0]
+
+Only ``exported`` changed. The ``value`` getter also returns a copy.
+To change the tensor itself, use ``assign`` or indexed assignment.
+
+6. Change the tensor itself
+---------------------------
+
+This time, make a calculation and then change the numbers it used:
+
+.. code-block:: python
+
+   old_loss = (x * x).sum()
+   x.assign([4.0, 5.0])
+
+The old result describes 2 and 3. Our tensor now contains 4 and 5. toydiff
+refuses to combine that old calculation with the changed tensor:
+
+.. code-block:: python
+
+   try:
+       old_loss.backward()
+   except InplaceModificationError:
+       print("The inputs changed. Calculate the loss again.")
+
+   print(x.gradient is None)  # True
+
+Nothing was added to the gradients. Make a new calculation to continue:
+
+.. code-block:: python
+
+   new_loss = (x * x).sum()
+   new_loss.backward()
+   print(new_loss.tolist())    # 41.0
+   print(x.gradient.tolist())  # [8.0, 10.0]
+
+This is also the order to use during training: calculate the loss, find its
+gradients, and then update the parameters. The next step calculates a new
+loss from the updated parameters. The :doc:`regression` guide walks through
+that process.
+
+How does toydiff notice an edit?
+--------------------------------
+
+Each tensor has a small integer counter. It starts at zero and increases
+when you use ``assign``, indexed assignment, or the ``value`` setter.
+A calculation remembers the counters of the tensors it used.
+
+Before backward changes any gradient, it checks those remembered numbers.
+If a counter changed, backward stops. It compares integers rather than
+reading every element of every saved array. A write still counts if you
+assign the same numerical value again.
+
+The saved arrays are references, not extra copies of all their values.
+Public exports are separate copies so callers cannot change those saved
+arrays unnoticed. Private storage and direct backend calls are outside this
+supported editing interface.
+
+When you only want a prediction
+-------------------------------
+
+A prediction does not always need derivatives. Use ``no_grad`` to avoid
+remembering that calculation:
+
+.. code-block:: python
+
+   with tdf.no_grad():
+       prediction = x * x
+   print(prediction.tolist())          # [16.0, 25.0]
+   print(prediction.track_gradient)    # False
+   print(x.track_gradient)             # True
+
+The setting is temporary. It leaves x unchanged and returns to the previous
+setting when the block ends, even if an error occurs inside it. Explicitly
+creating a new tensor with ``track_gradient=True`` still respects that request.
+
+Checking a derivative another way
+---------------------------------
+
+We can also estimate a derivative by moving an input slightly in each
+direction and comparing the answers. ``gradcheck`` compares those estimates
+with backward's results:
+
+.. code-block:: python
+
+   precise_x = tdf.Tensor([2.0, 3.0], dtype="float64")
+   print(tdf.gradcheck(lambda z: z * z, precise_x))  # True
+
+Use float64 and a small, deterministic calculation. The checker works on
+copies, leaving your values and gradients alone. It checks every output
+separately. Avoid corners such as ReLU at zero, where a single derivative
+does not exist.
+
+toydiff currently calculates first derivatives. Backward itself does not
+record a history for calculating derivatives of those gradients.
+
+The same gradient rules apply with NumPy and PyTorch storage. Choose the
+backend before creating your tensors, as shown in the :doc:`usage` guide.

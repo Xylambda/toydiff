@@ -12,10 +12,10 @@ __all__ = ["Module", "Linear"]
 
 
 class Module:
-    """Base class for layers with registered parameters and child modules."""
+    """Group a layer's parameters and any layers it contains."""
 
     def __init__(self) -> None:
-        """Create the parameter registry."""
+        """Create a place to keep the layer's parameters."""
         self._parameters: OrderedDict[str, Tensor | None] = OrderedDict()
 
     def __call__(self, *args: Any, **kwargs: Any) -> Tensor:
@@ -107,7 +107,7 @@ class Module:
     def _walk_parameters(
         self, prefix: str, seen_parameters: set[int], seen_modules: set[int]
     ) -> Iterator[tuple[str, Tensor]]:
-        """Traverse actual child modules without rewriting their registries.
+        """Visit the layers contained in this module.
 
         Parameters
         ----------
@@ -148,7 +148,7 @@ class Module:
                 )
 
     def named_parameters(self) -> Iterator[tuple[str, Tensor]]:
-        """Yield unique hierarchical names and their associated tensors.
+        """Yield parameter names and tensors, including parameters in child layers.
 
         Yields
         ------
@@ -178,12 +178,12 @@ class Module:
             parameter.zero_grad(criterion)
 
     def state_dict(self) -> OrderedDict[str, Tensor]:
-        """Return an independent snapshot of named parameter values.
+        """Copy the model's parameter values into a named dictionary.
 
         Returns
         -------
         collections.OrderedDict of str to Tensor
-            Independent untracked parameter copies indexed by hierarchical
+            Parameter copies that do not track gradients, indexed by hierarchical
             name. Editing a snapshot does not edit the live model.
 
         Examples

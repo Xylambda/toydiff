@@ -1,8 +1,8 @@
-How Toydiff works
+How toydiff works
 *****************
 
-Toydiff separates two jobs: doing numerical work and remembering how to
-find derivatives. A backend does the numerical work. Toydiff remembers the
+toydiff separates two jobs: doing numerical work and remembering how to
+find derivatives. A backend does the numerical work. toydiff remembers the
 calculation and applies the derivative rules.
 
 One operation
@@ -35,7 +35,7 @@ changes :math:`y`, which then changes :math:`L`. The chain rule connects them:
 
 Backward starts at the result and walks toward the inputs. Each operation
 multiplies the arriving gradient by its own derivative. If two paths reach
-the same tensor, their contributions are added. Toydiff does this without
+the same tensor, their contributions are added. toydiff does this without
 building a matrix of every possible derivative.
 
 Each tracked result stores one record, ``_Node``. It contains the input
@@ -50,7 +50,7 @@ then store results and gradients in the requested dtype.
 Build from smaller operations
 -----------------------------
 
-A backend can provide a direct implementation or let Toydiff combine
+A backend can provide a direct implementation or let toydiff combine
 simpler operations. A mean, for example, is a sum divided by a count:
 
 .. math::
@@ -58,7 +58,7 @@ simpler operations. A mean, for example, is a sum divided by a count:
    \operatorname{mean}(x)=\frac{\sum_i x_i}{N}.
 
 Both routes use the same gradient rule. If a backend function exists but
-fails, its error is shown. Toydiff only chooses the simpler route when the
+fails, its error is shown. toydiff only chooses the simpler route when the
 function is missing.
 
 Repeating values and summing gradients
@@ -81,13 +81,14 @@ it describes the methods an implementation must provide.
 
 The backend creates and copies arrays, reports shape and dtype, updates
 values, and looks up operation functions by name. ``lookup()`` returns a
-function or None. Its functions do not record gradients; Toydiff handles that.
-Start with the existing NumPy and PyTorch implementations as examples.
+function or None. Its functions do not record gradients; toydiff handles that.
+Follow :doc:`backend_tutorial` for a working Python-list implementation.
+The included NumPy and PyTorch backends show the full interface in use.
 
 Current limits
 --------------
 
-Both included backends run on the CPU. Toydiff calculates first derivatives,
+Both included backends run on the CPU. toydiff calculates first derivatives,
 not derivatives of gradients. Some dtype and indexing support depends on the
 array library; PyTorch, for example, rejects negative-step slices.
 

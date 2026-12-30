@@ -8,6 +8,7 @@ sums those contributions back to the original input shape.
 from __future__ import annotations
 
 import warnings
+from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from itertools import zip_longest
@@ -20,6 +21,7 @@ from toydiff.core import Tensor, _as_tensor
 from toydiff.dtypes import DType, as_dtype, promote
 from toydiff.exceptions import InplaceModificationError
 from toydiff.execution import execute
+from toydiff.grad_mode import is_grad_enabled
 
 _COMPARISONS: set[str] = {
     "equal",
@@ -243,7 +245,7 @@ def _validate_shapes(operation: str, inputs: tuple[Tensor, ...]) -> None:
     Returns
     -------
     None
-        Leaves the operands unchanged when their metadata satisfies the
+        Leave the operands unchanged when their shapes satisfy the
         operation's shape requirements.
 
     Notes
@@ -311,7 +313,8 @@ def apply(operation: str, *values: Any, **attributes: Any) -> Tensor:
     else:
         inputs, backend = _inputs(values)
 
-    _validate_shapes(operation, inputs)
+    if operation != "concatenate":
+        _validate_shapes(operation, inputs)
     dtype: DType = inputs[0].dtype
 
     for tensor in inputs[1:]:
@@ -349,15 +352,17 @@ def apply(operation: str, *values: Any, **attributes: Any) -> Tensor:
         accumulator = DType.uint64 if dtype.startswith("uint") else DType.int64
         output = backend.array(output, accumulator, copy=False)
 
-    tracking = operation not in _COMPARISONS and any(
-        t.track_gradient for t in inputs
+    tracking = (
+        is_grad_enabled()
+        and operation not in _COMPARISONS
+        and any(t.track_gradient for t in inputs)
     )
     result = Tensor._from_data(
         output,
         backend,
         tracking=tracking,
         parents=list(inputs) if tracking else None,
-        op_name=operation,
+        op_name=operation if is_grad_enabled() else None,
     )
 
     if tracking:
@@ -408,7 +413,7 @@ class _Node:
     versions: tuple[int, ...] = field(init=False)
 
     def __post_init__(self) -> None:
-        """Keep mutable index/permutation arguments tied to forward evaluation.
+        """Copy indexing and axis options so later edits cannot change backward.
 
         Returns
         -------
@@ -432,7 +437,8 @@ class _Node:
         Returns
         -------
         None
-            Leaves graph and gradient state unchanged when snapshots match.
+            Leave the calculation history and gradients unchanged when no writes
+            have occurred.
 
         Raises
         ------
@@ -449,7 +455,7 @@ class _Node:
                 )
 
     def __call__(self, gradient: Tensor, result: Tensor) -> None:
-        """Apply one shared rule after graph-level snapshot validation.
+        """Calculate one input gradient after checking for changed tensors.
 
         Parameters
         ----------
@@ -901,14 +907,13 @@ def _reshape_vjp(
 
     Notes
     -----
-    The backward engine supplies saved, untracked operands and output
-    gradients. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create a
-    higher-order gradient graph.
+    Backward supplies the saved inputs and the arriving gradient. The caller
+    sums repeated contributions to match the original input shape, then adds
+    them to its gradient. These steps do not record another gradient history.
 
-    Order A must be resolved from the forward input, not the incoming gradient
-    layout. The optional native reshape attribute like supplies that saved
-    layout reference without exposing array flags to the engine.
+    Order A follows the original input's memory order. The arriving gradient
+    may have a different layout, so the like argument tells the backend which
+    input to follow. The engine does not need to inspect library array flags.
     """
     options: dict[str, Any] = {"order": attrs.get("order", "C")}
 
@@ -2354,3 +2359,223 @@ def empty_like(
         backend=tensor.backend,
         **kwargs,
     )
+
+
+def concatenate(tensors: Iterable[Any], axis: int = 0) -> Tensor:
+    r"""Join arrays along a dimension that already exists.
+
+    Parameters
+    ----------
+    tensors : sequence of Tensor or array_like
+        Nonempty inputs with equal shapes except along axis.
+    axis : int, optional
+        Dimension to join; negative axes count from the end.
+
+    Returns
+    -------
+    Tensor
+        Joined values. The length along axis is the sum of input lengths.
+
+    Raises
+    ------
+    ValueError
+        If inputs are empty, scalar, or have incompatible shapes or axes.
+
+    Notes
+    -----
+    Backward gives each input the corresponding slice of the result gradient.
+    Repeated uses of one input add their contributions.
+
+    .. math::
+
+        Y=\operatorname{concat}(X_1,\ldots,X_m),\qquad
+        \bar X_k=G[\ldots,s_k:s_{k+1},\ldots].
+
+    The slice is along axis; each s is the sum of earlier input lengths.
+
+    Examples
+    --------
+    >>> concatenate((Tensor([1.0, 2.0]), Tensor([3.0]))).tolist()
+    [1.0, 2.0, 3.0]
+    """
+    tensors = tuple(tensors)
+    if not tensors:
+        raise ValueError("concatenate needs at least one input")
+    inputs, _ = _inputs(tensors)
+    first = inputs[0]
+    if first.ndim == 0 or not isinstance(axis, Integral):
+        raise ValueError("concatenate needs arrays and an integer axis")
+    axis = _axes(first, axis)[0]
+    for tensor in inputs:
+        if tensor.ndim != first.ndim or any(
+            a != b
+            for i, (a, b) in enumerate(zip(tensor.shape, first.shape))
+            if i != axis
+        ):
+            raise ValueError(
+                "concatenate input shapes must match outside axis"
+            )
+    return apply("concatenate", *inputs, axis=axis)
+
+
+def stack(tensors: Iterable[Any], axis: int = 0) -> Tensor:
+    r"""Place equal-shaped arrays along a new dimension.
+
+    Parameters
+    ----------
+    tensors : sequence of Tensor or array_like
+        Nonempty inputs, all with the same shape.
+    axis : int, optional
+        Position of the new dimension, from -ndim-1 through ndim.
+
+    Returns
+    -------
+    Tensor
+        Joined values with one extra dimension of length len(tensors).
+
+    Raises
+    ------
+    ValueError
+        If inputs are empty, shapes differ, or axis is invalid.
+
+    See Also
+    --------
+    toydiff.ops.reshape : Shape changes and their derivative rule.
+    toydiff.ops.concatenate : Joining arrays and splitting their gradients.
+
+    Examples
+    --------
+    >>> stack((Tensor([1.0, 2.0]), Tensor([3.0, 4.0]))).tolist()
+    [[1.0, 2.0], [3.0, 4.0]]
+    """
+    inputs, _ = _inputs(tuple(tensors))
+    if not inputs or any(t.shape != inputs[0].shape for t in inputs):
+        raise ValueError("stack needs nonempty inputs with equal shapes")
+    return concatenate(tuple(unsqueeze(t, axis) for t in inputs), axis=axis)
+
+
+def unsqueeze(tensor: Tensor, axis: int) -> Tensor:
+    r"""Insert a dimension of length one.
+
+    Parameters
+    ----------
+    tensor : Tensor
+        Input values.
+    axis : int
+        Position of the new dimension, from -ndim-1 through ndim.
+
+    Returns
+    -------
+    Tensor
+        Reshaped values with one extra dimension; gradients still connect.
+
+    Raises
+    ------
+    ValueError
+        If axis is not an integer or is out of range.
+
+    See Also
+    --------
+    toydiff.ops.reshape : Shape changes and their derivative rule.
+    toydiff.ops.concatenate : Joining arrays and splitting their gradients.
+
+    Examples
+    --------
+    >>> unsqueeze(Tensor([1.0, 2.0]), 1).shape
+    (2, 1)
+    """
+    if (
+        not isinstance(axis, Integral)
+        or not -tensor.ndim - 1 <= axis <= tensor.ndim
+    ):
+        raise ValueError("Invalid unsqueeze axis")
+    axis = int(axis) % (tensor.ndim + 1)
+    return tensor.reshape((*tensor.shape[:axis], 1, *tensor.shape[axis:]))
+
+
+def squeeze(
+    tensor: Tensor, axis: int | tuple[int, ...] | None = None
+) -> Tensor:
+    r"""Remove dimensions whose length is one.
+
+    Parameters
+    ----------
+    tensor : Tensor
+        Input values.
+    axis : int or tuple of int, optional
+        Dimensions to remove; None selects every length-one dimension.
+
+    Returns
+    -------
+    Tensor
+        Reshaped values, still connected for gradients. A scalar stays scalar.
+
+    Raises
+    ------
+    ValueError
+        If an explicit axis is invalid, repeated, or has length other than one.
+
+    Notes
+    -----
+    Explicit non-unit axes raise an error, following NumPy rather than
+    PyTorch's no-op behavior for those axes.
+
+    See Also
+    --------
+    toydiff.ops.reshape : Shape changes and their derivative rule.
+    toydiff.ops.concatenate : Joining arrays and splitting their gradients.
+
+    Examples
+    --------
+    >>> squeeze(Tensor([[1.0, 2.0]])).shape
+    (2,)
+    """
+    axes = (
+        tuple(i for i, size in enumerate(tensor.shape) if size == 1)
+        if axis is None
+        else _axes(tensor, axis)
+    )
+    if any(tensor.shape[i] != 1 for i in axes):
+        raise ValueError("squeeze axes must have length one")
+    return tensor.reshape(
+        tuple(s for i, s in enumerate(tensor.shape) if i not in axes)
+    )
+
+
+def _concatenate_vjp(
+    index: int,
+    inputs: tuple[Tensor, ...],
+    output: Tensor,
+    gradient: Tensor,
+    attrs: dict[str, Any],
+) -> Tensor:
+    """Return the gradient slice belonging to one joined input.
+
+    Parameters
+    ----------
+    index : int
+        Input position.
+    inputs : tuple of Tensor
+        Saved inputs.
+    output : Tensor
+        Saved result, unused by this rule.
+    gradient : Tensor
+        Gradient arriving from the result.
+    attrs : dict
+        Join axis.
+
+    Returns
+    -------
+    Tensor
+        Slice with the original input shape.
+    """
+    axis = attrs["axis"]
+    start = 0
+    for tensor in inputs[:index]:
+        start += tensor.shape[axis]
+    key = [slice(None)] * gradient.ndim
+    key[axis] = slice(start, start + inputs[index].shape[axis])
+    return gradient[tuple(key)]
+
+
+_RULES["concatenate"] = _concatenate_vjp

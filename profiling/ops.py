@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
-from speed_test import configure_threads, make_case  # noqa: E402
+from speed_test import OPERATIONS, configure_threads, make_case  # noqa: E402
 
 
 def main() -> None:
@@ -16,9 +16,7 @@ def main() -> None:
     parser.add_argument(
         "--backend", choices=("numpy", "torch"), default="numpy"
     )
-    parser.add_argument(
-        "--operation", choices=("add", "matmul"), default="add"
-    )
+    parser.add_argument("--operation", choices=OPERATIONS, default="add")
     parser.add_argument("--size", type=int, default=512)
     parser.add_argument("--iterations", type=int, default=100)
     parser.add_argument(

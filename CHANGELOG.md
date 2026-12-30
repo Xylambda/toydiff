@@ -5,13 +5,27 @@ versioning history and are retained for reference.
 
 ## Unreleased
 
+- Add a step-by-step Python-list backend tutorial and runnable example.
+- Expand benchmarks to ten functions, with checked gradients, CSV results,
+  complete plots, and a guide to repeating and interpreting measurements.
+- Simplify reference docstrings and use lowercase toydiff in prose and labels.
+
 ### Added
+
+- Shibuya as an optional documentation dependency and the Sphinx theme.
+  Agent instructions require rebuilding HTML after documentation changes.
+
+- A task-local no_grad context, an independent float64 numerical gradient
+  checker, and differentiable stack, concatenate, squeeze, and unsqueeze.
+- Step-by-step autograd, regression, and classification guides, plus a small
+  runnable classifier. Writing rules now require concrete, patient explanations
+  and varied sentence and paragraph structure.
 
 - A complete autograd walkthrough and training example, plus an explicit
   approval requirement before any test changes.
 
 - Optional Matplotlib benchmark plots for both storage backends, plus profiling
-  of matching Toydiff and direct PyTorch training loops.
+  of matching toydiff and direct PyTorch training loops.
 
 - A short usage guide, a design guide, and separate Sphinx API pages. Build
   their HTML in `docs/_build/html/`, which Git ignores.

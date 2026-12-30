@@ -1,6 +1,6 @@
 """Choose where arrays are stored and how operations run.
 
-A backend supplies array operations. Toydiff keeps the calculation history and
+A backend supplies array operations. toydiff keeps the calculation history and
 finds gradients. See Backend for the methods an implementation needs.
 """
 
@@ -38,7 +38,7 @@ class Backend(Protocol):
     name: str
 
     def array(self, value: Any, dtype: DType, copy: bool = True) -> Any:
-        """Copy host values or a backend array into owned storage.
+        """Create backend storage from Python values or an existing array.
 
         Parameters
         ----------
@@ -73,7 +73,7 @@ class Backend(Protocol):
         ...
 
     def dtype(self, data: Any) -> DType:
-        """Return a portable scalar type without exporting the buffer.
+        """Read the array's number type without copying its values.
 
         Parameters
         ----------
@@ -99,7 +99,7 @@ class Backend(Protocol):
         -------
         object
             Independent backend array with identical shape, dtype, and values,
-            and no PyTorch gradient tracking connection.
+            and no gradient history recorded by the backend library.
         """
         ...
 
@@ -146,7 +146,7 @@ class Backend(Protocol):
         ...
 
     def to_numpy(self, data: Any) -> Any:
-        """Explicitly expose a legacy writable NumPy view on CPU storage.
+        """Convert stored values to a NumPy array.
 
         Parameters
         ----------
@@ -156,13 +156,13 @@ class Backend(Protocol):
         Returns
         -------
         numpy.ndarray
-            Writable CPU NumPy view sharing the backend array storage. This
-            conversion path may import NumPy.
+            CPU NumPy array. It may share storage with data; callers that need
+            isolation must copy first. This conversion may import NumPy.
         """
         ...
 
     def to_list(self, data: Any) -> Any:
-        """Explicitly export host values without requiring NumPy.
+        """Export Python values without requiring NumPy.
 
         Parameters
         ----------

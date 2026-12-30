@@ -1,4 +1,4 @@
-"""Create matching inputs for Toydiff and PyTorch tests."""
+"""Create matching inputs for toydiff and PyTorch tests."""
 
 from __future__ import annotations
 
@@ -6,12 +6,13 @@ import numpy as np
 import torch
 
 import toydiff as tdf
+from toydiff.gradcheck import gradcheck as gradcheck
 
 
 def generate_input(
     shape: int | tuple[int, ...], n_tensors: int = 1
 ) -> list[tuple[tdf.Tensor, torch.Tensor]]:
-    """Create independent Toydiff and PyTorch tensor pairs for comparisons.
+    """Create independent toydiff and PyTorch tensor pairs for comparisons.
 
     Parameters
     ----------
