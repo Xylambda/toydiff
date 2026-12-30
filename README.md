@@ -1,4 +1,6 @@
-# toydiff
+<p align="center">
+  <img src="assets/logo.png" width="700">
+</p>
 
 toydiff is a small Python library for learning how automatic differentiation
 works. It handles arrays, calculates derivatives, and trains simple neural
