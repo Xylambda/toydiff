@@ -27,6 +27,8 @@ dependencies = [
 Repository = "https://github.com/Xylambda/toydiff"
 
 [project.optional-dependencies]
+docs = ["sphinx>=8"]
+torch = ["torch>=2.2"]
 test = [
     "pytest>=8",
     "pytest-cov>=5",

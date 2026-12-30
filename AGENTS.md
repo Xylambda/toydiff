@@ -1,13 +1,15 @@
 # Agent guide
 
-Toydiff is a NumPy/SciPy automatic differentiation library with basic neural
-network support. PyTorch provides independent reference values and gradients.
+Toydiff is an eager CPU automatic differentiation library with pluggable
+storage backends and basic neural networks. NumPy/SciPy is the default
+backend; PyTorch also supplies independent reference values and gradients.
 
 ## Repository map
 
 | Path | Purpose |
 | --- | --- |
-| `src/toydiff/core.py` | Tensors, differentiable operations, and backward passes |
+| `src/toydiff/core.py`, `ops.py` | Tensors, shared dispatch, and gradient rules |
+| `src/toydiff/backends/`, `execution.py`, `dtypes.py` | Storage contract, kernels, fallbacks, and portable types |
 | `src/toydiff/nn/` | Layers, losses, initialization, and optimizers |
 | `src/toydiff/{random,utils,testing,exceptions}.py` | Supporting utilities |
 | `tests/` | Core, neural network, and supporting functionality tests |
@@ -15,6 +17,7 @@ network support. PyTorch provides independent reference values and gradients.
 | `pyproject.toml` | Packaging, dependencies, and tool configuration |
 | `uv.lock`, `.python-version` | Locked dependencies and Python version |
 | `CHANGELOG.md` | Release history and unreleased changes |
+| `docs/` | Sphinx API reference with rendered mathematical equations |
 
 ## Scope and communication
 
@@ -43,9 +46,17 @@ network support. PyTorch provides independent reference values and gradients.
 - Give each function one clear responsibility. Split long functions when
   doing so produces understandable, independently meaningful steps.
 - Use NumPy-style docstrings for modules, classes, and functions. Include
-  examples when they clarify usage.
+  a `Parameters` section describing every argument except `self` and `cls`;
+  describe results in `Returns` or generated items in `Yields`, including
+  shape, dtype, ownership, and side effects where relevant. Explain decisions
+  and edge cases beyond the opening summary, and add small runnable examples
+  when they clarify usage. Add type annotations to signatures, stored state,
+  and meaningful intermediate variables; keep native buffers opaque outside
+  their adapter.
 - Document mathematical operations, layers, optimizers, and initializers
-  in docstring `Notes` sections. Explain the forward formula, derivatives
+  in docstring `Notes` sections using Sphinx/reStructuredText `.. math::`
+  blocks and `:math:` roles. Use raw docstrings for LaTeX backslashes.
+  Explain the forward formula, derivatives
   or update rule, symbols, axes/shapes, and important edge conventions.
   Keep each explanation beside the implementation that owns the concept;
   refer to it from wrappers instead of repeating it everywhere.
@@ -68,13 +79,25 @@ network support. PyTorch provides independent reference values and gradients.
 - For benchmarks, compare equivalent inputs, dtypes, devices, tracking,
   and thread settings. Warm up before timing, report repeated measurements,
   and state which preparation and computation steps are timed.
+- During internal migrations, keep existing tests unchanged unless a
+  high-level API change requires an update. Use them to detect regressions.
+- Keep array-library imports inside their backend adapters or explicit
+  interoperability/testing helpers. Kernels must not record autograd.
 - Report completed checks, failures, and checks that could not be run.
 
 ## Commits and pull requests
 
 - Commit and push when requested; do not merge without authorization.
+- Prefix commit titles with an uppercase tag followed by a colon, for
+  example `ENH: add backend dispatch` or `DOC: explain benchmarks`.
+  Use `ENH` for improvements, `BUG` for fixes, `DOC` for documentation,
+  `TST` for tests, `DISC` for design discussions, and `WIP` for incomplete
+  work. Choose the tag that best describes the commit's main purpose.
 - After pushing, provide the commit identifier, branch/merge link, and a
   ready-to-use pull request title and message in chat.
-- Describe the full branch change relative to the target branch. Include
+- Write pull request messages as Markdown bullet points. Group them under
+  short sections such as `Summary`, `Validation`, and `Limitations` when
+  this improves readability; omit empty sections.
+- Describe the full branch change relative to the target branch. Cover
   the problem, resulting behavior, validation, and material limitations.
   Do not create a Markdown file just to hold the pull request message.
