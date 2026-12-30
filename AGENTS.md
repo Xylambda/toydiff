@@ -9,7 +9,7 @@ NumPy/SciPy is the default backend; PyTorch is optional.
 | --- | --- |
 | `src/toydiff/core.py` | Tensors and backward |
 | `src/toydiff/ops.py` | Operations and derivative rules |
-| `src/toydiff/{execution,dtypes}.py` | Backend calls and number types |
+| `src/toydiff/{execution,backward,dtypes}.py` | Backend calls, array derivatives, and number types |
 | `src/toydiff/backends/` | NumPy and PyTorch array code |
 | `src/toydiff/nn/` | Layers, losses, initialization, and optimizers |
 | `src/toydiff/{random,utils,testing,exceptions}.py` | Supporting code |

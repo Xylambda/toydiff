@@ -12,8 +12,10 @@ are implementation details and may change as the library grows.
 
 .. autofunction:: toydiff.ops._broadcast_shape
 
-.. autofunction:: toydiff.ops._sum_to_shape
+.. autofunction:: toydiff.backward.sum_to_shape
 
-.. autofunction:: toydiff.ops._restore
+.. autofunction:: toydiff.backward._restore
 
 .. autofunction:: toydiff.execution.execute
+
+.. autofunction:: toydiff.backward.execute_backward

@@ -135,10 +135,18 @@ also cover the smaller sizes. All times are milliseconds.
 
 .. include:: benchmark_results.inc
 
-At n=512, training with NumPy storage ranged from 0.86 times direct PyTorch
-for tanh to 3.12 times for mean. With PyTorch storage, it ranged from 1.17
-for softmax to 3.26 for mean. The storage choice helps some calculations and
-hurts others; there is no single slowdown that describes the whole library.
+With NumPy storage at n=512, training ratios ranged from
+0.49 for tanh to 2.38 for sigmoid.
+With PyTorch storage at n=512, training ratios ranged from
+1.05 for softmax to 2.20 for multiply.
+These ratios describe this run on this machine, rather than a fixed cost for
+the library. Smaller inputs still spend much of their time on Python work.
+
+The current run uses specialized backward implementations for all logical
+operations on both built-in backends. These call array functions directly;
+PyTorch also supplies dedicated tanh, sigmoid, and single-axis softmax backward
+kernels. Shared formulas remain available for other backends. Cross entropy
+still combines existing operations rather than using a separate fused node.
 
 6. Find where time goes
 =======================

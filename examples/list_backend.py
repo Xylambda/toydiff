@@ -2,13 +2,17 @@
 
 Run python examples/list_backend.py to calculate a mean and its gradients.
 Only explicit numpy() conversion imports NumPy; arithmetic uses Python lists.
-This example omits matrices, other dtypes, and most operations on purpose.
+Every required primitive is present; shapes are limited to scalars and vectors.
+Only float64 numbers and boolean masks are supported.
 """
 
+import math
+import operator
 from dataclasses import dataclass
 from functools import partial
 from math import isfinite, prod
 from operator import add, mul, truediv
+from random import Random
 from typing import Any, Callable
 
 import toydiff as tdf
@@ -25,10 +29,13 @@ class _Buffer:
         Finite numbers in storage order.
     shape : tuple of int
         Empty for a scalar, or one length for a vector.
+    kind : DType, optional
+        float64 for numerical values or bool for comparison masks.
     """
 
     values: list[float]
     shape: tuple[int, ...]
+    kind: DType = DType.float64
 
     def __post_init__(self) -> None:
         """Reject storage that this small backend cannot represent.
@@ -67,11 +74,69 @@ class ListBackend:
 
     Notes
     -----
-    No inheritance is needed. Registration checks for the methods listed by
-    toydiff.backends.Backend. The example supports only finite float64 values.
+    No inheritance is needed. Registration checks storage methods and all
+    required primitive entries. Shapes remain limited to scalars and vectors;
+    float64 values must be finite. Boolean arrays support comparisons.
     """
 
     name = "python-list"
+
+    def __init__(self) -> None:
+        """Provide every primitive for finite float64 scalars and vectors."""
+        self.random = Random(0)
+        binary = {
+            "add": add,
+            "multiply": mul,
+            "divide": truediv,
+            "power": operator.pow,
+            "maximum": max,
+            "minimum": min,
+            "equal": operator.eq,
+            "greater": operator.gt,
+            "greater_equal": operator.ge,
+            "less": operator.lt,
+            "less_equal": operator.le,
+        }
+        unary = {
+            "negative": operator.neg,
+            "absolute": abs,
+            "sign": lambda x: float((x > 0) - (x < 0)),
+            **{
+                name: getattr(math, name)
+                for name in ("exp", "log", "sin", "cos", "tan", "tanh")
+            },
+        }
+        self.kernels = {
+            name: partial(self._binary, function)
+            for name, function in binary.items()
+        }
+        self.kernels.update(
+            {
+                name: partial(self._unary, function)
+                for name, function in unary.items()
+            }
+        )
+        for name in (
+            "sum",
+            "full",
+            "empty",
+            "reshape",
+            "broadcast_to",
+            "transpose",
+            "concatenate",
+            "matmul",
+            "setitem",
+            "uniform",
+            "normal",
+        ):
+            self.kernels[name] = getattr(self, name)
+        self.kernels.update(
+            max=partial(self._reduce, max),
+            min=partial(self._reduce, min),
+            where=self.where,
+            slice=self.slice,
+            scatter_add=self.scatter_add,
+        )
 
     def array(self, value: Any, dtype: DType, copy: bool = True) -> _Buffer:
         """Create storage from a Python scalar, flat list, or existing buffer.
@@ -81,7 +146,7 @@ class ListBackend:
         value : number, list, tuple, or _Buffer
             Values to store.
         dtype : DType
-            Must be float64 for this example.
+            Must be float64 or bool for this example.
         copy : bool, optional
             Whether an existing buffer needs a separate copy.
 
@@ -95,13 +160,25 @@ class ListBackend:
         TypeError
             If dtype is unsupported or values are not scalar numbers.
         """
-        if dtype != DType.float64:
-            raise TypeError("The teaching backend only supports float64")
+        if dtype not in {DType.float64, DType.bool}:
+            raise TypeError(
+                "The teaching backend only supports float64 and bool"
+            )
         if isinstance(value, _Buffer):
-            return self.copy(value) if copy else value
+            if value.kind == dtype:
+                return self.copy(value) if copy else value
+            return _Buffer(
+                [
+                    bool(v) if dtype == DType.bool else float(v)
+                    for v in value.values
+                ],
+                value.shape,
+                dtype,
+            )
+        convert = bool if dtype == DType.bool else float
         if isinstance(value, (list, tuple)):
-            return _Buffer([float(v) for v in value], (len(value),))
-        return _Buffer([float(value)], ())
+            return _Buffer([convert(v) for v in value], (len(value),), dtype)
+        return _Buffer([convert(value)], (), dtype)
 
     def shape(self, data: _Buffer) -> tuple[int, ...]:
         """Read the array shape without reading each value.
@@ -119,7 +196,7 @@ class ListBackend:
         return data.shape
 
     def dtype(self, data: _Buffer) -> DType:
-        """Report the only number type this backend supports.
+        """Read the stored number type.
 
         Parameters
         ----------
@@ -129,9 +206,9 @@ class ListBackend:
         Returns
         -------
         DType
-            float64.
+            float64 or bool.
         """
-        return DType.float64
+        return data.kind
 
     def copy(self, data: _Buffer) -> _Buffer:
         """Make storage whose values can be edited independently.
@@ -146,7 +223,7 @@ class ListBackend:
         _Buffer
             Separate values with the same shape.
         """
-        return _Buffer(data.values.copy(), data.shape)
+        return _Buffer(data.values.copy(), data.shape, data.kind)
 
     def assign(self, destination: _Buffer, source: _Buffer) -> None:
         """Update an array without replacing its list.
@@ -193,7 +270,7 @@ class ListBackend:
         """
         import numpy as np
 
-        return np.array(data.values, dtype="float64").reshape(data.shape)
+        return np.array(data.values, dtype=data.kind.value).reshape(data.shape)
 
     def lookup(
         self, operation: str, dtype: DType, attributes: dict
@@ -212,25 +289,36 @@ class ListBackend:
         Returns
         -------
         callable or None
-            Function to run, or None for a missing operation or dtype.
+            Function to run, or None for a missing optional operation.
 
         Notes
         -----
         partial fills in the arithmetic function. The returned function still
-        waits for its two arrays. There is deliberately no native mean here.
+        waits for its two arrays. There is deliberately no native mean here. All required primitives are
+        registered once in __init__.
         """
-        if dtype != DType.float64:
-            return None
-        functions = {
-            "add": partial(self._binary, add),
-            "multiply": partial(self._binary, mul),
-            "divide": partial(self._binary, truediv),
-            "sum": self.sum,
-            "full": self.full,
-            "reshape": self.reshape,
-            "broadcast_to": self.broadcast_to,
-        }
-        return functions.get(operation)
+        return self.kernels.get(operation)
+
+    def _common_shape(self, *shapes: tuple[int, ...]) -> tuple[int, ...]:
+        """Find a shared scalar or vector shape without doing arithmetic.
+
+        Parameters
+        ----------
+        *shapes : tuple of int
+            Scalar or vector dimensions to combine.
+
+        Returns
+        -------
+        tuple of int
+            Broadcast shape; incompatible vector lengths raise ValueError.
+        """
+        vectors = [shape[0] for shape in shapes if shape]
+        if not vectors:
+            return ()
+        length = next((n for n in vectors if n != 1), 1)
+        if any(n not in (1, length) for n in vectors):
+            raise ValueError("Vector lengths must match or be one")
+        return (length,)
 
     def _binary(
         self, function: Callable, left: _Buffer, right: _Buffer
@@ -254,23 +342,23 @@ class ListBackend:
         ValueError
             If vector lengths cannot work together.
         """
-        if left.shape == right.shape:
-            shape = left.shape
-        elif not left.shape:
-            shape = right.shape
-        elif not right.shape:
-            shape = left.shape
-        elif left.shape == (1,):
-            shape = right.shape
-        elif right.shape == (1,):
-            shape = left.shape
-        else:
-            raise ValueError("Vector lengths must match or be one")
+        shape = self._common_shape(left.shape, right.shape)
         a = self.broadcast_to(left, shape)
         b = self.broadcast_to(right, shape)
-        return _Buffer(
-            [function(x, y) for x, y in zip(a.values, b.values)], shape
+        values = [function(x, y) for x, y in zip(a.values, b.values)]
+        kind = (
+            DType.bool
+            if function
+            in {
+                operator.eq,
+                operator.gt,
+                operator.ge,
+                operator.lt,
+                operator.le,
+            }
+            else left.kind
         )
+        return _Buffer(values, shape, kind)
 
     def sum(
         self, data: _Buffer, axis: tuple | None = None, keepdims: bool = False
@@ -362,7 +450,7 @@ class ListBackend:
         shape = (newshape,) if isinstance(newshape, int) else tuple(newshape)
         if shape == (-1,):
             shape = (len(data.values),)
-        return _Buffer(data.values.copy(), shape)
+        return _Buffer(data.values.copy(), shape, data.kind)
 
     def broadcast_to(self, data: _Buffer, shape: tuple[int, ...]) -> _Buffer:
         """Repeat one value to fill a vector.
@@ -387,8 +475,326 @@ class ListBackend:
         if data.shape == shape:
             return self.copy(data)
         if shape and len(data.values) == 1:
-            return _Buffer(data.values * prod(shape), shape)
+            return _Buffer(data.values * prod(shape), shape, data.kind)
         raise ValueError("Cannot repeat these values to the requested shape")
+
+    def _unary(self, function: Callable, data: _Buffer) -> _Buffer:
+        """Apply function to each stored value.
+
+        Parameters
+        ----------
+        function : callable
+            One-number Python function.
+        data : _Buffer
+            Finite scalar or vector.
+
+        Returns
+        -------
+        _Buffer
+            New values with the original shape and dtype.
+        """
+        return _Buffer(
+            [function(v) for v in data.values], data.shape, data.kind
+        )
+
+    def _reduce(
+        self,
+        function: Callable,
+        data: _Buffer,
+        axis: tuple | None = None,
+        keepdims: bool = False,
+    ) -> _Buffer:
+        """Select an extreme from a vector, or copy unchanged dimensions.
+
+        Parameters
+        ----------
+        function : callable
+            Python min or max.
+        data : _Buffer
+            Input scalar or vector.
+        axis : tuple or None, optional
+            Empty for no reduction; otherwise select the vector dimension.
+        keepdims : bool, optional
+            Keep a reduced vector dimension with length one.
+
+        Returns
+        -------
+        _Buffer
+            Extreme value, with the selected reduction shape.
+        """
+        if axis == ():
+            return self.copy(data)
+        if axis not in (None, (0,), 0):
+            raise ValueError("Only axis zero is supported")
+        return _Buffer(
+            [function(data.values)],
+            (1,) if keepdims and data.shape else (),
+            data.kind,
+        )
+
+    def transpose(self, data: _Buffer, axes: tuple | None = None) -> _Buffer:
+        """Copy a scalar or vector after checking the permutation.
+
+        Parameters
+        ----------
+        data : _Buffer
+            Source values.
+        axes : tuple or None, optional
+            Identity permutation for the supported rank.
+
+        Returns
+        -------
+        _Buffer
+            Independent unchanged values; vectors have no axes to exchange.
+        """
+        if axes not in (None, tuple(range(len(data.shape)))):
+            raise ValueError("Invalid scalar or vector permutation")
+        return self.copy(data)
+
+    def concatenate(self, *data: _Buffer, axis: int = 0) -> _Buffer:
+        """Join vectors along their only dimension.
+
+        Parameters
+        ----------
+        *data : _Buffer
+            Vectors to join.
+        axis : int, optional
+            Must be zero.
+
+        Returns
+        -------
+        _Buffer
+            Independent vector containing all input values.
+        """
+        if axis != 0 or any(len(d.shape) != 1 for d in data):
+            raise ValueError("Only vector concatenation is supported")
+        values = [v for d in data for v in d.values]
+        return _Buffer(values, (len(values),), data[0].kind)
+
+    def matmul(self, left: _Buffer, right: _Buffer) -> _Buffer:
+        """Calculate a dot product of two equal-length vectors.
+
+        Parameters
+        ----------
+        left, right : _Buffer
+            Vector operands. This example does not store matrices.
+
+        Returns
+        -------
+        _Buffer
+            Scalar dot product.
+        """
+        if len(left.shape) != 1 or left.shape != right.shape:
+            raise ValueError("Dot products need equal-length vectors")
+        return _Buffer(
+            [sum((a * b for a, b in zip(left.values, right.values)), 0.0)], ()
+        )
+
+    def where(
+        self, condition: _Buffer, left: _Buffer, right: _Buffer
+    ) -> _Buffer:
+        """Choose vector values using a boolean scalar or vector.
+
+        Parameters
+        ----------
+        condition : _Buffer
+            Boolean choices.
+        left, right : _Buffer
+            Values selected for true and false positions.
+
+        Returns
+        -------
+        _Buffer
+            New values with the shared broadcast shape.
+        """
+        shape = self._common_shape(condition.shape, left.shape, right.shape)
+        condition = self.broadcast_to(condition, shape)
+        left, right = self.broadcast_to(left, shape), self.broadcast_to(
+            right, shape
+        )
+        return _Buffer(
+            [
+                a if flag else b
+                for flag, a, b in zip(
+                    condition.values, left.values, right.values
+                )
+            ],
+            shape,
+            left.kind,
+        )
+
+    def slice(self, data: _Buffer, key: Any) -> _Buffer:
+        """Read scalar, slice, integer-list, or boolean-list positions.
+
+        Parameters
+        ----------
+        data : _Buffer
+            Source vector.
+        key : object
+            One-dimensional Python indexing selection.
+
+        Returns
+        -------
+        _Buffer
+            Independent selected values.
+        """
+        indices = self._indices(len(data.values), key)
+        if isinstance(indices, int):
+            return _Buffer([data.values[indices]], (), data.kind)
+        return _Buffer(
+            [data.values[i] for i in indices], (len(indices),), data.kind
+        )
+
+    def _indices(self, length: int, key: Any) -> int | list[int]:
+        """Translate a one-dimensional index into positions.
+
+        Parameters
+        ----------
+        length : int
+            Vector length.
+        key : object
+            Integer, slice, list, tuple of one index, or stored index array.
+
+        Returns
+        -------
+        int or list of int
+            Selected positions; integers retain scalar selection.
+        """
+        if isinstance(key, tuple):
+            (key,) = key
+        if isinstance(key, _Buffer):
+            key = key.values
+        if isinstance(key, list):
+            if key and all(isinstance(v, bool) for v in key):
+                if len(key) != length:
+                    raise IndexError("Boolean index length differs")
+                return [i for i, flag in enumerate(key) if flag]
+            return [list(range(length))[i] for i in key]
+        return list(range(length))[key]
+
+    def setitem(self, data: _Buffer, key: Any, value: _Buffer) -> None:
+        """Write selected positions without replacing storage.
+
+        Parameters
+        ----------
+        data : _Buffer
+            Destination vector.
+        key : object
+            Supported one-dimensional selection.
+        value : _Buffer
+            Scalar or matching vector values.
+
+        Returns
+        -------
+        None
+            Update each selected position.
+        """
+        indices = self._indices(len(data.values), key)
+        indices = [indices] if isinstance(indices, int) else indices
+        values = self.broadcast_to(value, (len(indices),)).values
+        for i, v in zip(indices, values):
+            data.values[i] = v
+
+    def scatter_add(
+        self, gradient: _Buffer, shape: tuple[int, ...], key: Any
+    ) -> _Buffer:
+        """Add selected gradients, counting repeated indices each time.
+
+        Parameters
+        ----------
+        gradient : _Buffer
+            Selected gradient values.
+        shape : tuple of int
+            Original vector shape.
+        key : object
+            Original selection.
+
+        Returns
+        -------
+        _Buffer
+            Zero-filled vector with contributions added at selected positions.
+        """
+        result = self.full(shape, 0, gradient.kind)
+        indices = self._indices(len(result.values), key)
+        indices = [indices] if isinstance(indices, int) else indices
+        for i, v in zip(indices, gradient.values):
+            result.values[i] += v
+        return result
+
+    def empty(self, shape: tuple[int, ...], dtype: str) -> _Buffer:
+        """Allocate zero-filled storage; empty contents are otherwise unspecified.
+
+        Parameters
+        ----------
+        shape : tuple of int
+            Scalar or vector shape.
+        dtype : str
+            Supported dtype.
+
+        Returns
+        -------
+        _Buffer
+            Independent storage.
+        """
+        return self.full(shape, 0, dtype)
+
+    def uniform(
+        self,
+        shape: tuple[int, ...],
+        low: float = 0,
+        high: float = 1,
+        dtype: str = "float64",
+    ) -> _Buffer:
+        """Draw from this backend's own uniform generator.
+
+        Parameters
+        ----------
+        shape : tuple of int
+            Scalar or vector shape.
+        low, high : float, optional
+            Lower and upper bounds.
+        dtype : str, optional
+            Supported output dtype.
+
+        Returns
+        -------
+        _Buffer
+            Independent samples from Python's random generator.
+        """
+        return self.array(
+            _Buffer(
+                [
+                    low + (high - low) * self.random.random()
+                    for _ in range(prod(shape))
+                ],
+                shape,
+            ),
+            as_dtype(dtype),
+        )
+
+    def normal(
+        self, shape: tuple[int, ...], dtype: str = "float64"
+    ) -> _Buffer:
+        """Draw standard normal values from this backend's generator.
+
+        Parameters
+        ----------
+        shape : tuple of int
+            Scalar or vector shape.
+        dtype : str, optional
+            Supported output dtype.
+
+        Returns
+        -------
+        _Buffer
+            Independent normal samples.
+        """
+        return self.array(
+            _Buffer(
+                [self.random.gauss(0, 1) for _ in range(prod(shape))], shape
+            ),
+            as_dtype(dtype),
+        )
 
 
 def main() -> None:

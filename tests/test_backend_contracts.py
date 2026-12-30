@@ -452,10 +452,8 @@ def test_missing_primitive_is_explicit(
 ) -> None:
     """Missing required kernels raise rather than running on another adapter."""
     monkeypatch.delitem(backend.kernels, "matmul")
-    x = tdf.Tensor([[1.0]], backend=backend, track_gradient=True)
-    with pytest.raises(NotImplementedError, match="matmul"):
-        x @ x
-    assert x.gradient is None
+    with pytest.raises(TypeError, match="matmul"):
+        tdf.Tensor([[1.0]], backend=backend, track_gradient=True)
 
 
 def test_nonintegral_scalar_axis_is_rejected(backend: Backend) -> None:

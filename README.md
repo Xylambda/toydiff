@@ -93,7 +93,8 @@ differentiation.
 
 ## Benchmarks
 
-Compare ten operations at four input sizes in the [benchmark guide](docs/benchmarks.rst):
+Compare ten operations at four input sizes in the [benchmark guide](docs/benchmarks.rst).
+Results include specialized backward functions on both storage backends:
 
 - [NumPy backend results](docs/benchmarks.rst#numpy-storage).
 - [PyTorch backend results](docs/benchmarks.rst#pytorch-storage).

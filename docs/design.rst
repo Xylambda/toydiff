@@ -70,7 +70,7 @@ to each row of a matrix repeats the vector across rows. This is called
 
 Backward adds the contributions from all those rows back into one vector.
 It must sum them, since every repeated use depended on the same input.
-The helpers ``_broadcast_shape`` and ``_sum_to_shape`` handle these two sides.
+The helpers ``_broadcast_shape`` and ``sum_to_shape`` handle these two sides.
 
 Add a backend
 -------------
@@ -85,10 +85,25 @@ function or None. Its functions do not record gradients; toydiff handles that.
 Follow :doc:`backend_tutorial` for a working Python-list implementation.
 The included NumPy and PyTorch backends show the full interface in use.
 
-Registration checks the storage interface. When an operation runs, the
-engine looks for a backend function and then a shared formula. If neither
-exists, it raises ``NotImplementedError``. A small backend can therefore
-support just the operations needed for a particular calculation.
+Registration requires callable storage methods and every name in
+``REQUIRED_PRIMITIVES``. An adapter missing even one primitive is rejected
+before storing tensor values. Registered names, built-in adapters, and direct
+backend objects all pass through this check.
+
+``backward.py`` calculates derivative contributions on backend arrays. It
+looks for a function in the optional ``backward_kernels`` mapping, then uses a
+shared formula when no shortcut exists. This avoids creating temporary
+toydiff tensors inside derivative formulas. Forward and backward shortcuts
+can be provided independently; neither invokes a backend library's autograd.
+Both built-in adapters supply direct routes for all 32 logical derivatives.
+Matrix and reduction derivatives use views where possible; returned views
+are copied when the engine first stores a tensor's gradient. Shared formulas
+remain available for other adapters and for comparison checks.
+
+The engine checks write counters before backward begins. It also undoes
+broadcasting, accumulates contributions, and preserves gradients on
+intermediate tensors. Array-level formulas change the numerical route without
+changing the public training API.
 
 Current limits
 --------------

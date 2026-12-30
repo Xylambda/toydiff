@@ -534,42 +534,48 @@ class Tensor:
                 "Cannot modify a result after backward"
             )
 
-    def _accumulate_gradient(self, gradient: Tensor) -> None:
-        """Add a gradient contribution to this tensor.
+    def _accumulate_gradient(self, gradient: Any) -> None:
+        """Add an array contribution without recording tensor operations.
 
         Parameters
         ----------
-        gradient : Tensor
-            Gradient arriving from the result.
+        gradient : object
+            Backend array with this tensor's shape. Values are converted to
+            the receiving tensor's dtype before accumulation.
 
         Returns
         -------
         None
-            Add to this tensor's gradient in its dtype.
+            Store an independent first gradient or add to the existing one.
 
         Raises
         ------
         TypeError
-            If the receiving storage is not floating-point.
+            If this tensor is not floating-point.
         GradientShapeError
-            If the contribution shape does not match the receiving tensor.
+            If the array shape does not match this tensor.
         """
         if not self.dtype.floating:
             raise TypeError(
                 "Only floating-point tensors can receive gradients"
             )
-
-        if gradient.shape != self.shape:
+        shape = self.backend.shape(gradient)
+        if shape != self.shape:
             raise GradientShapeError(
-                f"Wrong gradient shape {gradient.shape} for {self.shape}"
+                f"Wrong gradient shape {shape} for {self.shape}"
             )
-
-        gradient = gradient._cast(self.dtype)
-
+        data = self.backend.array(gradient, self.dtype, copy=False)
         if self.gradient is None:
-            self.gradient = gradient.detach()
+            self.gradient = self._from_data(
+                self.backend.copy(data), self.backend
+            )
         else:
-            self.gradient.assign(self.gradient + gradient)
+            from toydiff.execution import execute
+
+            self.gradient._check_writable()
+            total = execute(self.backend, "add", self.gradient._data, data)
+            self.backend.assign(self.gradient._data, total)
+            self.gradient._version += 1
 
     def zero_grad(self, criterion: str = "none") -> None:
         """Clear a tracked gradient with either None or an explicit zero tensor.
@@ -681,7 +687,7 @@ class Tensor:
                 "Calling backward on a leaf tensor fills its gradient",
                 stacklevel=2,
             )
-            self._accumulate_gradient(gradient)
+            self._accumulate_gradient(gradient._data)
             return
 
         nodes: list[Tensor] = [
@@ -702,7 +708,7 @@ class Tensor:
 
         self.gradient = gradient._cast(self.dtype).detach()
 
-        # derivative rules can read the validated tensors directly
+        # array rules read the validated values without recording new history
         with no_grad():
             for tensor in reversed(nodes):
                 tensor.backward_fn(tensor.gradient, tensor)

@@ -6,6 +6,7 @@ finds gradients. See Backend for the methods an implementation needs.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from importlib import import_module
@@ -19,6 +20,72 @@ _DEFAULT: ContextVar[str | Backend] = ContextVar(
 _BACKENDS: dict[str, Backend] = {}
 
 
+REQUIRED_PRIMITIVES: frozenset[str] = frozenset(
+    "add multiply divide power negative absolute sign exp log sin cos tan "
+    "tanh equal greater greater_equal less less_equal where maximum minimum "
+    "sum max min matmul reshape transpose broadcast_to concatenate slice "
+    "setitem scatter_add full empty uniform normal".split()
+)
+_STORAGE_METHODS = (
+    "array",
+    "shape",
+    "dtype",
+    "copy",
+    "assign",
+    "to_numpy",
+    "to_list",
+    "lookup",
+)
+
+
+def _validate_backend(backend: Backend) -> Backend:
+    """Reject an incomplete adapter before it can store tensor values.
+
+    Parameters
+    ----------
+    backend : Backend
+        Adapter to inspect without executing its numerical functions.
+
+    Returns
+    -------
+    Backend
+        The same adapter when its storage methods and primitives are callable.
+
+    Raises
+    ------
+    TypeError
+        If a required method or primitive is absent or not callable.
+    """
+    missing = [
+        name
+        for name in _STORAGE_METHODS
+        if not callable(getattr(backend, name, None))
+    ]
+    kernels = getattr(backend, "kernels", None)
+    if not isinstance(kernels, Mapping):
+        missing.append("kernels mapping")
+        kernels = {}
+    missing.extend(
+        name
+        for name in sorted(REQUIRED_PRIMITIVES)
+        if not callable(kernels.get(name))
+    )
+    if missing:
+        name = getattr(backend, "name", type(backend).__name__)
+        raise TypeError(
+            f"Backend {name!r} is missing required callables: "
+            + ", ".join(missing)
+        )
+    if not isinstance(getattr(backend, "name", None), str):
+        raise TypeError("Backend name must be a string")
+    backward = getattr(backend, "backward_kernels", {})
+    if not isinstance(backward, Mapping) or any(
+        not callable(kernel) for kernel in backward.values()
+    ):
+        raise TypeError("Backend backward_kernels must map names to callables")
+    return backend
+
+
 @runtime_checkable
 class Backend(Protocol):
     """Methods an array backend must provide.
@@ -27,6 +94,10 @@ class Backend(Protocol):
     ----------
     name : str
         Backend label shown in tensor descriptions and error messages.
+    kernels : mapping of str to callable
+        Direct numerical functions, including every REQUIRED_PRIMITIVES name.
+        An optional backward_kernels mapping supplies array-level derivatives;
+        omitted derivative entries use shared formulas.
 
     Notes
     -----
@@ -36,6 +107,7 @@ class Backend(Protocol):
     """
 
     name: str
+    kernels: Mapping[str, Callable[..., Any]]
 
     def array(self, value: Any, dtype: DType, copy: bool = True) -> Any:
         """Create backend storage from Python values or an existing array.
@@ -195,14 +267,11 @@ def register_backend(name: str, backend: Backend) -> None:
     Raises
     ------
     TypeError
-        If the backend does not implement the storage contract.
+        If any required storage method or primitive is missing or noncallable.
     ValueError
         If name is already registered.
     """
-    if not isinstance(backend, Backend):
-        raise TypeError(
-            "Backend adapter does not implement the storage contract"
-        )
+    _validate_backend(backend)
 
     if name in _BACKENDS:
         raise ValueError(f"Backend {name!r} is already registered")
@@ -226,20 +295,16 @@ def get_backend(backend: str | Backend | None = None) -> Backend:
     backend = _DEFAULT.get() if backend is None else backend
 
     if not isinstance(backend, str):
-        if not isinstance(backend, Backend):
-            raise TypeError(
-                "Backend adapter does not implement the storage contract"
-            )
-        return backend
+        return _validate_backend(backend)
 
     if backend not in _BACKENDS:
         if backend not in {"numpy", "torch"}:
             raise ValueError(f"Unknown backend: {backend!r}")
 
         module = import_module(f"toydiff.backends.{backend}")
-        _BACKENDS[backend] = module.create_backend()
+        register_backend(backend, module.create_backend())
 
-    return _BACKENDS[backend]
+    return _validate_backend(_BACKENDS[backend])
 
 
 @contextmanager

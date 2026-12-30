@@ -5,6 +5,28 @@ versioning history and are retained for reference.
 
 ## Unreleased
 
+- Add specialized NumPy and PyTorch backward implementations for all 32 logical
+  derivative rules, including reductions, matrix products, normalization,
+  shape changes, and indexing. Preserve the shared formulas for other backends.
+- Extend the approved dispatch comparisons by 250 cases; preserve existing
+  high-level tests and numerical tolerances.
+- Fix NaN propagation in power exponent gradients on native and shared routes.
+  Avoid reciprocal overflow in the shared logarithm derivative.
+- Keep log-softmax's direct array formula to preserve float16 cancellation
+  accuracy instead of selecting the fused backward kernel.
+
+- Require every backend primitive at registration and selection, reporting all
+  missing or noncallable functions before tensor values are stored.
+- Calculate shared derivatives on backend arrays and allow optional native
+  backward functions. Keep mutation checks and gradient accumulation in the engine.
+- Use native PyTorch mean, sigmoid, single-axis softmax/log-softmax, and
+  tanh/sigmoid derivatives; replace generic squaring in shared derivative rules.
+- Add 175 approved contract and backward-dispatch cases; retain the existing
+  high-level and numerical comparison tests unchanged. Update one existing
+  contract test to expect earlier rejection.
+- Expand the standalone Python-list adapter to provide all required primitives
+  for its documented scalar/vector scope, and explain both dispatch routes.
+
 ### Added
 
 - NumPy/SciPy and optional PyTorch CPU backends, explicit transfers, and

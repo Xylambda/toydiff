@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable
 
 import numpy as np
@@ -42,6 +43,399 @@ class NumPyBackend:
             uniform=self.uniform,
             normal=self.normal,
         )
+
+        self.backward_kernels = dict.fromkeys(
+            "negative exp log sin cos tan tanh sigmoid absolute sign".split(),
+            self._unary_backward,
+        )
+        self.backward_kernels.update(
+            dict.fromkeys(
+                "add subtract multiply divide copy broadcast_to".split(),
+                self._arithmetic_backward,
+            )
+        )
+        self.backward_kernels.update(
+            dict.fromkeys(
+                "sum mean max min std".split(),
+                self._reduction_backward,
+            )
+        )
+        self.backward_kernels.update(
+            dict.fromkeys(
+                "reshape transpose slice where concatenate".split(),
+                self._shape_backward,
+            )
+        )
+        self.backward_kernels.update(
+            power=self._power_backward,
+            maximum=self._extreme_backward,
+            minimum=self._extreme_backward,
+            matmul=self._matmul_backward,
+            softmax=self._normalized_backward,
+            log_softmax=self._normalized_backward,
+        )
+
+    def _unary_backward(
+        self,
+        index: int,
+        inputs: tuple[np.ndarray, ...],
+        output: np.ndarray,
+        gradient: np.ndarray,
+        attributes: dict[str, Any],
+    ) -> np.ndarray:
+        """Calculate one-value derivatives with native array expressions.
+
+        Parameters
+        ----------
+        index : int
+            Input position, always zero.
+        inputs : tuple of numpy.ndarray
+            Saved input array used when the derivative depends on its values.
+        output, gradient : numpy.ndarray
+            Saved result and arriving gradient.
+        attributes : dict of str to object
+            Forward options; _op gives the one-value operation name.
+
+        Returns
+        -------
+        numpy.ndarray
+            Independent derivative contribution.
+        """
+        operation = attributes["_op"]
+        data = inputs[0]
+        if operation == "negative":
+            return -gradient
+        if operation == "exp":
+            return gradient * output
+        if operation == "log":
+            return gradient / data
+        if operation == "sin":
+            return gradient * np.cos(data)
+        if operation == "cos":
+            return -gradient * np.sin(data)
+        if operation == "tan":
+            cosine = np.cos(data)
+            return gradient / (cosine * cosine)
+        if operation == "absolute":
+            return gradient * np.sign(data)
+        if operation == "sign":
+            return gradient * 0
+        derivative = (
+            1 - output * output
+            if operation == "tanh"
+            else output * (1 - output)
+        )
+        return gradient * derivative
+
+    def _arithmetic_backward(
+        self,
+        index: int,
+        inputs: tuple[np.ndarray, ...],
+        output: np.ndarray,
+        gradient: np.ndarray,
+        attributes: dict[str, Any],
+    ) -> np.ndarray:
+        """Pass through or scale gradients for basic arithmetic.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of np.ndarray
+            Saved input arrays, treated as read-only.
+        output, gradient : np.ndarray
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        np.ndarray
+            One contribution before broadcast dimensions are summed.
+            The result may be a view; the engine owns gradient copies.
+        """
+        operation = attributes["_op"]
+        if operation in {"add", "copy", "broadcast_to"}:
+            return gradient
+        if operation == "subtract":
+            return gradient if index == 0 else -gradient
+        if operation == "multiply":
+            return gradient * inputs[1 - index]
+        if index == 0:
+            return gradient / inputs[1]
+        return -gradient * inputs[0] / (inputs[1] * inputs[1])
+
+    def _power_backward(
+        self,
+        index: int,
+        inputs: tuple[np.ndarray, ...],
+        output: np.ndarray,
+        gradient: np.ndarray,
+        attributes: dict[str, Any],
+    ) -> np.ndarray:
+        """Differentiate powers, preserving zero and negative-base rules.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of np.ndarray
+            Saved input arrays, treated as read-only.
+        output, gradient : np.ndarray
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        np.ndarray
+            Base or exponent contribution; invalid real derivatives retain NaNs.
+            The result may be a view; the engine owns gradient copies.
+        """
+        base, exponent = inputs
+        if index == 0:
+            safe = np.where(exponent == 0, 1, base)
+            return gradient * exponent * np.power(safe, exponent - 1)
+        positive = base > 0
+        safe = np.where(positive, base, 1)
+        derivative = np.where(positive, output, 0) * np.log(safe)
+        at_zero = np.where(
+            np.isnan(exponent), np.nan, np.where(exponent < 0, -np.inf, 0)
+        )
+        derivative = np.where(base == 0, at_zero, derivative)
+        return gradient * np.where(
+            (base < 0) | np.isnan(base), np.nan, derivative
+        )
+
+    def _extreme_backward(
+        self,
+        index: int,
+        inputs: tuple[np.ndarray, ...],
+        output: np.ndarray,
+        gradient: np.ndarray,
+        attributes: dict[str, Any],
+    ) -> np.ndarray:
+        """Choose winning inputs, split ties, and preserve NaN gradients.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of np.ndarray
+            Saved input arrays, treated as read-only.
+        output, gradient : np.ndarray
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        np.ndarray
+            Weighted contribution for the requested input.
+            The result may be a view; the engine owns gradient copies.
+        """
+        left, right = inputs[index], inputs[1 - index]
+        winner = (
+            left > right if attributes["_op"] == "maximum" else left < right
+        )
+        weight = np.where(
+            left == right, output.dtype.type(0.5), winner.astype(output.dtype)
+        )
+        weight = np.where(np.isnan(left) | np.isnan(right), 1, weight)
+        return gradient * weight
+
+    def _reduction_backward(
+        self,
+        index: int,
+        inputs: tuple[np.ndarray, ...],
+        output: np.ndarray,
+        gradient: np.ndarray,
+        attributes: dict[str, Any],
+    ) -> np.ndarray:
+        """Spread a reduced gradient using views where possible.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of np.ndarray
+            Saved input arrays, treated as read-only.
+        output, gradient : np.ndarray
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        np.ndarray
+            Input-shaped contribution, with ties shared for extreme values.
+            The result may be a view; the engine owns gradient copies.
+        """
+        data = inputs[0]
+        axes = attributes["axis"]
+        shape = tuple(1 if i in axes else n for i, n in enumerate(data.shape))
+        incoming = gradient.reshape(shape)
+        operation = attributes["_op"]
+        count = math.prod(data.shape[i] for i in axes)
+        if operation == "sum":
+            return np.broadcast_to(incoming, data.shape)
+        if operation == "mean":
+            if count:
+                return np.broadcast_to(incoming / count, data.shape)
+            return np.broadcast_to(incoming, data.shape) / count
+        expanded = output.reshape(shape)
+        if operation in {"max", "min"}:
+            winners = (data == expanded).astype(output.dtype)
+            total = winners.sum(axis=axes, keepdims=True)
+            return incoming * winners / total
+        safe = np.where(expanded == 0, 1, expanded)
+        divisor = max(count - attributes.get("ddof", 0), 0)
+        centered = data - data.mean(axis=axes, keepdims=True)
+        derivative = centered / (divisor * safe)
+        return incoming * np.where(expanded == 0, 0, derivative)
+
+    def _shape_backward(
+        self,
+        index: int,
+        inputs: tuple[np.ndarray, ...],
+        output: np.ndarray,
+        gradient: np.ndarray,
+        attributes: dict[str, Any],
+    ) -> np.ndarray:
+        """Undo rearrangement, indexing, joining, or branch selection.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of np.ndarray
+            Saved input arrays, treated as read-only.
+        output, gradient : np.ndarray
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        np.ndarray
+            Contribution before the engine sums broadcast dimensions.
+            The result may be a view; the engine owns gradient copies.
+        """
+        operation = attributes["_op"]
+        if operation == "reshape":
+            order = attributes.get("order", "C")
+            if order == "A":
+                order = "F" if inputs[0].flags.f_contiguous else "C"
+            return np.reshape(gradient, inputs[0].shape, order=order)
+        if operation == "transpose":
+            axes = attributes.get("axes")
+            axes = (
+                tuple(reversed(range(inputs[0].ndim)))
+                if axes is None
+                else axes
+            )
+            axes = tuple(axis % inputs[0].ndim for axis in axes)
+            return gradient.transpose(
+                tuple(axes.index(i) for i in range(len(axes)))
+            )
+        if operation == "slice":
+            return self.scatter_add(
+                gradient, inputs[0].shape, attributes["key"]
+            )
+        if operation == "where":
+            return np.where(
+                inputs[0],
+                gradient if index == 1 else 0,
+                gradient if index == 2 else 0,
+            )
+        axis, offsets = attributes["axis"], attributes["offsets"]
+        key = [slice(None)] * gradient.ndim
+        key[axis] = slice(offsets[index], offsets[index + 1])
+        return gradient[tuple(key)]
+
+    def _matmul_backward(
+        self,
+        index: int,
+        inputs: tuple[np.ndarray, ...],
+        output: np.ndarray,
+        gradient: np.ndarray,
+        attributes: dict[str, Any],
+    ) -> np.ndarray:
+        """Calculate matrix-product gradients using native views and products.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of np.ndarray
+            Saved input arrays, treated as read-only.
+        output, gradient : np.ndarray
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        np.ndarray
+            Contribution including any batch dimensions to sum in the engine.
+            The result may be a view; the engine owns gradient copies.
+        """
+        left, right = inputs
+        a = left[None, :] if left.ndim == 1 else left
+        b = right[:, None] if right.ndim == 1 else right
+        if left.ndim == 1 and right.ndim == 1:
+            incoming = gradient.reshape(1, 1)
+        elif left.ndim == 1:
+            incoming = np.expand_dims(gradient, -2)
+        elif right.ndim == 1:
+            incoming = np.expand_dims(gradient, -1)
+        else:
+            incoming = gradient
+        contribution = (
+            incoming @ b.swapaxes(-1, -2)
+            if index == 0
+            else a.swapaxes(-1, -2) @ incoming
+        )
+        if inputs[index].ndim == 1:
+            contribution = np.squeeze(
+                contribution, axis=-2 if index == 0 else -1
+            )
+        return contribution
+
+    def _normalized_backward(
+        self,
+        index: int,
+        inputs: tuple[np.ndarray, ...],
+        output: np.ndarray,
+        gradient: np.ndarray,
+        attributes: dict[str, Any],
+    ) -> np.ndarray:
+        """Calculate softmax or log-softmax derivatives directly.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of np.ndarray
+            Saved input arrays, treated as read-only.
+        output, gradient : np.ndarray
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        np.ndarray
+            Input-shaped contribution along the saved normalization axes.
+            The result may be a view; the engine owns gradient copies.
+        """
+        axes = attributes["axis"]
+        if attributes["_op"] == "log_softmax":
+            return gradient - np.exp(output) * gradient.sum(
+                axis=axes, keepdims=True
+            )
+        weighted = gradient * output
+        return output * (gradient - weighted.sum(axis=axes, keepdims=True))
 
     def array(self, value: Any, dtype: DType, copy: bool = True) -> np.ndarray:
         """Create independent storage with the requested dtype.
