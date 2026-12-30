@@ -88,6 +88,12 @@ including equations and examples. Generated HTML is ignored by Git.
 
 ## Benchmarks
 
-The [benchmark guide](docs/benchmarks.rst) compares ten operations with PyTorch,
-using both NumPy and PyTorch storage. It includes plots, measured results,
-and commands to repeat the comparison or investigate a slow operation.
+Compare ten operations at four input sizes in the [benchmark guide](docs/benchmarks.rst):
+
+- [NumPy backend results](docs/benchmarks.rst#numpy-storage).
+- [PyTorch backend results](docs/benchmarks.rst#pytorch-storage).
+- [Commands to repeat the comparison](docs/benchmarks.rst#repeat-the-full-comparison).
+- [How to investigate slow operations](docs/benchmarks.rst#find-where-time-goes).
+
+Build the documentation with the command above, then open
+`docs/_build/html/benchmarks.html` for the rendered plots and result tables.
