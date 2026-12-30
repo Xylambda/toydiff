@@ -322,10 +322,13 @@ def test_numpy_integer_reshape_dimension(backend: Backend) -> None:
     assert x.reshape(np.int64(4)).tolist() == [1.0, 2.0, 3.0, 4.0]
 
 
-def test_snapshot_comparison_returns_python_bool(backend: Backend) -> None:
-    """The storage contract returns a scalar bool, including for empty arrays."""
-    x = backend.array([], tdf.DType.float32)
-    assert backend.equal(x, backend.copy(x)) is True
+def test_backend_copy_is_independent(backend: Backend) -> None:
+    """Updating a copy must leave the original storage unchanged."""
+    x = backend.array([1.0], tdf.DType.float32)
+    copy = backend.copy(x)
+    backend.assign(copy, backend.array([2.0], tdf.DType.float32))
+    assert backend.to_list(copy) == [2.0]
+    assert backend.to_list(x) == [1.0]
 
 
 def test_optimizer_preflight_preserves_parameters(backend: Backend) -> None:

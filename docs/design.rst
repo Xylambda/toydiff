@@ -12,7 +12,7 @@ For ``y = x * x``, the engine:
 
 1. Checks the input shapes and chooses a shared dtype.
 2. Asks the backend to multiply the arrays.
-3. Saves the inputs, result, and gradient rule if tracking is enabled.
+3. Records the operation and its inputs if tracking is enabled.
 
 ``core.py`` defines tensors and runs backward. ``ops.py`` defines operations
 and their derivatives. ``execution.py`` chooses a backend function or a
@@ -39,7 +39,7 @@ the same tensor, their contributions are added. toydiff does this without
 building a matrix of every possible derivative.
 
 Each tracked result stores one record, ``_Node``. It contains the input
-tensors, references to the arrays used, and the operation name. The record
+tensors, write counters, and the operation name. The record
 does not hold its output tensor; the output already holds the record.
 This avoids a reference cycle.
 
@@ -85,13 +85,10 @@ function or None. Its functions do not record gradients; toydiff handles that.
 Follow :doc:`backend_tutorial` for a working Python-list implementation.
 The included NumPy and PyTorch backends show the full interface in use.
 
-A stricter primitive contract and array-level backward route are proposed in
-:doc:`backend_tutorial`. They are not implemented yet. Under that proposal,
-a complete backend must supply every required primitive before it can be
-registered. Forward and backward may each use optional backend shortcuts;
-otherwise shared formulas use those primitives. The engine keeps control of
-history, write checks, and gradient accumulation. Existing public behavior
-and PyTorch comparison tests must remain unchanged.
+Registration checks the storage interface. When an operation runs, the
+engine looks for a backend function and then a shared formula. If neither
+exists, it raises ``NotImplementedError``. A small backend can therefore
+support just the operations needed for a particular calculation.
 
 Current limits
 --------------

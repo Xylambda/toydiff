@@ -16,7 +16,7 @@ From the repository root:
    source .venv/bin/activate
 
 For an installed package, the optional tools are available with
-``pip install '.[profile,test]'``. Matplotlib is optional; ordinary library
+``pip install '.[profile]'``. Matplotlib is optional; ordinary library
 use does not need it.
 
 2. Start with a small run
@@ -135,9 +135,9 @@ also cover the smaller sizes. All times are milliseconds.
 
 .. include:: benchmark_results.inc
 
-At n=512, training with NumPy storage ranged from 0.90 times direct PyTorch
-for tanh to 3.30 times for mean. With PyTorch storage, it ranged from 1.20
-for softmax to 3.22 for tanh. The storage choice helps some calculations and
+At n=512, training with NumPy storage ranged from 0.86 times direct PyTorch
+for tanh to 3.12 times for mean. With PyTorch storage, it ranged from 1.17
+for softmax to 3.26 for mean. The storage choice helps some calculations and
 hurts others; there is no single slowdown that describes the whole library.
 
 6. Find where time goes

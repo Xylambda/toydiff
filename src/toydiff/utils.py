@@ -1,8 +1,8 @@
-"""Walk calculation history and handle older array-based calls."""
+"""Walk calculation history in dependency order."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from toydiff.core import Tensor
@@ -52,56 +52,3 @@ def topological_sort(last: Tensor) -> list[Tensor]:
             )
 
     return ordered
-
-
-def draw_graph(last_node: Tensor) -> None:
-    """Report that graph drawing is not implemented.
-
-    Parameters
-    ----------
-    last_node : Tensor
-        Final graph node that would be drawn.
-
-    Raises
-    ------
-    NotImplementedError
-        Always; this function is a placeholder for graph visualization.
-    """
-    raise NotImplementedError("Graph drawing is not implemented")
-
-
-def gradient_collapse(
-    data_a: Any, data_b: Any, gradient_a: Any, gradient_b: Any
-) -> tuple[Any, Any]:
-    """Sum gradients across dimensions where input values were repeated.
-
-    This is an explicit host-array conversion helper. The engine uses the same
-    shape rule directly on tensors, without exporting numerical data.
-
-    Parameters
-    ----------
-    data_a : object
-        First original host array; only its shape is inspected.
-    data_b : object
-        Second original host array; only its shape is inspected.
-    gradient_a : object
-        Host gradient to reduce to the first original array shape.
-    gradient_b : object
-        Host gradient to reduce to the second original array shape.
-
-    Returns
-    -------
-    tuple of numpy.ndarray
-        Two host gradients reduced to data_a.shape and data_b.shape
-        respectively; these are explicit NumPy exports.
-    """
-    from toydiff.core import Tensor
-    from toydiff.ops import _sum_to_shape
-
-    return (
-        _sum_to_shape(Tensor(gradient_a), data_a.shape).numpy(),
-        _sum_to_shape(Tensor(gradient_b), data_b.shape).numpy(),
-    )
-
-
-__all__ = ["topological_sort", "draw_graph", "gradient_collapse"]

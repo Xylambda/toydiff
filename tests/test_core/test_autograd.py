@@ -1,12 +1,11 @@
 """Composed graphs and gradient accumulation compared with PyTorch."""
 
 import numpy as np
-import pytest
 import torch
 
 import toydiff as tdf
 from tests.helpers import assert_close, compare_operation, tensor_pair
-from toydiff.core import Add, OperationRunner, Sin
+from toydiff.ops import apply
 
 
 def test_shared_subgraph_gradient():
@@ -79,24 +78,10 @@ def test_composed_nonlinear_graph():
 def test_operation_runner_matches_public_operation():
     """Direct operation execution should attach the same backward behavior."""
     compare_operation(
-        lambda x, y: OperationRunner(Add, x, y).run(),
+        lambda x, y: apply("add", x, y),
         torch.add,
         [[1.0, 2.0], [0.3, 0.8]],
     )
-
-
-def test_operation_gradient_before_forward():
-    """An operation cannot expose an output gradient before it has run."""
-    operation = Sin(tdf.Tensor([1.0], track_gradient=True))
-    with pytest.raises(ValueError):
-        operation.get_gradient()
-
-
-def test_operation_rejects_non_tensor_when_casting_disabled():
-    """Disabling automatic casts must reject unsupported input objects."""
-    operation = Sin(tdf.Tensor([1.0]))
-    with pytest.raises(TypeError):
-        operation.check_dtype_and_cast([1.0], cast=False)
 
 
 def test_untracked_intermediate_in_a_tracked_graph():

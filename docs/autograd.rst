@@ -130,7 +130,7 @@ How does toydiff notice an edit?
 --------------------------------
 
 Each tensor has a small integer counter. It starts at zero and increases
-when you use ``assign``, indexed assignment, or the ``value`` setter.
+after a successful ``assign``, indexed assignment, or ``value`` replacement.
 A calculation remembers the counters of the tensors it used.
 
 Before backward changes any gradient, it checks those remembered numbers.
@@ -138,9 +138,9 @@ If a counter changed, backward stops. It compares integers rather than
 reading every element of every saved array. A write still counts if you
 assign the same numerical value again.
 
-The saved arrays are references, not extra copies of all their values.
-Public exports are separate copies so callers cannot change those saved
-arrays unnoticed. Private storage and direct backend calls are outside this
+The graph holds references to its inputs. Public exports are separate
+copies so callers cannot change those inputs unnoticed. Private storage
+and direct backend calls are outside this
 supported editing interface.
 
 When you only want a prediction

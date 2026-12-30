@@ -7,6 +7,7 @@ objects and saves the derivative rules.
 from __future__ import annotations
 
 from math import prod
+from numbers import Integral
 from typing import Any, Callable
 
 from toydiff.backends import Backend
@@ -164,6 +165,8 @@ def _mean(
     Here N is the product of reduced dimension sizes.
     """
     shape = backend.shape(data)
+    if isinstance(axis, Integral):
+        axis = (int(axis),)
     axes = tuple(range(len(shape))) if axis is None else axis
     count = prod(shape[index] for index in axes)
     total = execute(backend, "sum", data, axis=axes, keepdims=keepdims)
@@ -205,6 +208,8 @@ def _std(
         s = \sqrt{\frac{\sum_i (x_i-\mu)^2}{\max(N-\mathrm{ddof},0)}}
     """
     shape = backend.shape(data)
+    if isinstance(axis, Integral):
+        axis = (int(axis),)
     axes = tuple(range(len(shape))) if axis is None else axis
     count = prod(shape[index] for index in axes)
     center = execute(

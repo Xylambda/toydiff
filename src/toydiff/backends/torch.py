@@ -133,44 +133,6 @@ class TorchBackend:
         """
         return data.detach().clone()
 
-    def equal(self, left: Any, right: Any) -> bool:
-        """Compare values and metadata using only PyTorch primitives.
-
-        Parameters
-        ----------
-        left : object
-            Array stored by this backend.
-        right : object
-            Array stored by this backend.
-
-        Returns
-        -------
-        bool
-            True only when shape, dtype, and values match exactly; matching
-            NaNs count as equal.
-
-        Notes
-        -----
-        Positive and negative zero are distinguished because their signs can
-        affect division and other later computations. Matching NaNs are treated
-        as unchanged, irrespective of their payload or sign.
-        """
-        if left.shape != right.shape or left.dtype != right.dtype:
-            return False
-
-        matching = (
-            torch.all(
-                (left != 0) | (torch.signbit(left) == torch.signbit(right))
-            )
-            if left.is_floating_point()
-            else True
-        )
-        return bool(matching) and bool(
-            torch.all(
-                (left == right) | (torch.isnan(left) & torch.isnan(right))
-            )
-        )
-
     def assign(self, destination: Any, source: Any) -> None:
         """Copy values into the original backend array.
 

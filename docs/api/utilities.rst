@@ -4,8 +4,7 @@ Utilities and errors
 Graph traversal
 ---------------
 
-These helpers walk calculation history or support older array-based calls.
-Graph drawing is a placeholder and raises NotImplementedError.
+``topological_sort`` visits each input before the results that depend on it.
 
 .. automodule:: toydiff.utils
    :members:

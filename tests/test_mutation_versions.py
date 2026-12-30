@@ -30,7 +30,7 @@ def test_export_does_not_change_tensor_metadata(backend):
     result = (x * x).sum()
     exported = x.numpy()
     exported[:] = 99
-    exported.shape = (1, 2)
+    exported.resize((1, 2))
     result.backward()
     assert x.shape == (2,)
     assert x.gradient.tolist() == [4.0, 6.0]

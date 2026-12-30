@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections import OrderedDict
 from typing import Any, Iterator, Mapping
 
-from toydiff.core import Tensor, _as_tensor, fma, matmul
+from toydiff.core import Tensor, _as_tensor
+from toydiff.ops import fma, matmul
 from toydiff.random import randn
 
 __all__ = ["Module", "Linear"]
@@ -286,7 +287,9 @@ class Linear(Module):
 
     The index i enumerates all leading batch positions; g_i and x_i are column
     vectors at one position. Initial parameters use standard normal samples on
-    the current factory backend.
+    the current factory backend. ``weight`` and ``weights`` refer to the
+    same registered matrix. Assigning a new tensor to either name replaces
+    the parameter. Use ``weight.assign(values)`` to keep its optimizer state.
     """
 
     def __init__(
@@ -306,16 +309,35 @@ class Linear(Module):
         super().__init__()
         self.in_features: int = in_features
         self.out_features: int = out_features
-        self.weights: Tensor = randn(
-            (out_features, in_features), track_gradient=True
-        )
-        self.bias: Tensor | None = (
+        self.weights = randn((out_features, in_features), track_gradient=True)
+        self.bias = (
             randn((out_features,), track_gradient=True) if bias else None
         )
-        self.register_parameter("weight", self.weights)
 
-        if bias:
-            self.register_parameter("bias", self.bias)
+    @property
+    def weight(self) -> Tensor:
+        """Return the matrix used by forward and the optimizer."""
+        weight = self._parameters["weight"]
+        if weight is None:
+            raise ValueError("Linear requires a weight matrix")
+        return weight
+
+    @weight.setter
+    def weight(self, value: Tensor) -> None:
+        if value is None:
+            raise TypeError("Linear requires a weight matrix")
+        self.register_parameter("weight", value)
+
+    weights = weight
+
+    @property
+    def bias(self) -> Tensor | None:
+        """Return the registered bias, or None for a bias-free layer."""
+        return self._parameters["bias"]
+
+    @bias.setter
+    def bias(self, value: Tensor | None) -> None:
+        self.register_parameter("bias", value)
 
     def forward(self, tensor: Tensor) -> Tensor:
         """Apply the same linear transformation to every leading input index.

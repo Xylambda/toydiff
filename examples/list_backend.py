@@ -7,7 +7,7 @@ This example omits matrices, other dtypes, and most operations on purpose.
 
 from dataclasses import dataclass
 from functools import partial
-from math import copysign, isfinite, prod
+from math import isfinite, prod
 from operator import add, mul, truediv
 from typing import Any, Callable
 
@@ -147,24 +147,6 @@ class ListBackend:
             Separate values with the same shape.
         """
         return _Buffer(data.values.copy(), data.shape)
-
-    def equal(self, left: _Buffer, right: _Buffer) -> bool:
-        """Compare finite values, shape, and the signs of zeros.
-
-        Parameters
-        ----------
-        left, right : _Buffer
-            Arrays to compare.
-
-        Returns
-        -------
-        bool
-            Whether the supported values match exactly.
-        """
-        return left.shape == right.shape and all(
-            a == b and (a != 0 or copysign(1, a) == copysign(1, b))
-            for a, b in zip(left.values, right.values)
-        )
 
     def assign(self, destination: _Buffer, source: _Buffer) -> None:
         """Update an array without replacing its list.

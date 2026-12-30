@@ -120,40 +120,6 @@ class NumPyBackend:
         """
         return np.asarray(data).copy(order="K")
 
-    def equal(self, left: Any, right: Any) -> bool:
-        """Detect value, shape, or dtype changes, including NaN-containing data.
-
-        Parameters
-        ----------
-        left : object
-            Array stored by this backend.
-        right : object
-            Array stored by this backend.
-
-        Returns
-        -------
-        bool
-            True only when shape, dtype, and values match exactly; matching
-            NaNs count as equal.
-
-        Notes
-        -----
-        Positive and negative zero are distinguished because their signs can
-        affect division and other later computations. Matching NaNs are treated
-        as unchanged, irrespective of their payload or sign.
-        """
-        return bool(
-            left.shape == right.shape
-            and left.dtype == right.dtype
-            and np.array_equal(left, right, equal_nan=True)
-            and (
-                left.dtype.kind != "f"
-                or np.all(
-                    (left != 0) | (np.signbit(left) == np.signbit(right))
-                )
-            )
-        )
-
     def assign(self, destination: Any, source: Any) -> None:
         """Write into the original buffer without changing its metadata.
 

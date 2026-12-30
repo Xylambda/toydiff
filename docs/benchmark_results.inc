@@ -3,53 +3,53 @@ Reference machine
 
 Recorded on Darwin arm64, Python 3.12.13,
 NumPy 2.6.0, and PyTorch 2.16.0. Measurements use
-the working tree for this documentation update, with the settings above.
+the updated mutation checks and backward rules, with the settings above.
 They are reference observations, not speed guarantees.
 
 .. csv-table:: NumPy storage, n = 512
    :header: "Function", "Mode", "toydiff (ms)", "PyTorch (ms)", "Ratio"
 
-   add,forward,0.0351,0.0373,0.94x
-   add,training,0.1244,0.1000,1.24x
-   multiply,forward,0.0342,0.0381,0.90x
-   multiply,training,0.2095,0.1261,1.66x
-   matmul,forward,0.2564,0.2527,1.01x
-   matmul,training,1.4363,0.7925,1.81x
-   sum,forward,0.0534,0.0172,3.11x
-   sum,training,0.1180,0.0449,2.63x
-   mean,forward,0.0550,0.0171,3.23x
-   mean,training,0.1488,0.0452,3.30x
-   exp,forward,0.5084,0.2593,1.96x
-   exp,training,0.5877,0.3070,1.91x
-   tanh,forward,0.3149,0.8642,0.36x
-   tanh,training,0.8202,0.9149,0.90x
-   sigmoid,forward,0.6870,0.2909,2.36x
-   sigmoid,training,0.8993,0.3471,2.59x
-   softmax,forward,0.6657,0.5070,1.31x
-   softmax,training,1.0371,0.5278,1.96x
-   cross_entropy,forward,0.8020,0.3983,2.01x
-   cross_entropy,training,1.8639,0.8540,2.18x
+   add,forward,0.0344,0.0311,1.11x
+   add,training,0.1167,0.0992,1.18x
+   multiply,forward,0.0418,0.0375,1.12x
+   multiply,training,0.2075,0.1240,1.67x
+   matmul,forward,0.2312,0.2275,1.02x
+   matmul,training,1.2872,0.7910,1.63x
+   sum,forward,0.0484,0.0155,3.12x
+   sum,training,0.1024,0.0391,2.62x
+   mean,forward,0.0503,0.0165,3.05x
+   mean,training,0.1310,0.0419,3.12x
+   exp,forward,0.4630,0.2483,1.86x
+   exp,training,0.5544,0.2964,1.87x
+   tanh,forward,0.3042,0.8095,0.38x
+   tanh,training,0.7312,0.8464,0.86x
+   sigmoid,forward,0.6466,0.2777,2.33x
+   sigmoid,training,0.8394,0.3288,2.55x
+   softmax,forward,0.6179,0.3792,1.63x
+   softmax,training,0.8501,0.4805,1.77x
+   cross_entropy,forward,0.7335,0.3758,1.95x
+   cross_entropy,training,1.6415,0.7629,2.15x
 
 .. csv-table:: PyTorch storage, n = 512
    :header: "Function", "Mode", "toydiff (ms)", "PyTorch (ms)", "Ratio"
 
-   add,forward,0.0460,0.0373,1.23x
-   add,training,0.1480,0.0959,1.54x
-   multiply,forward,0.0473,0.0394,1.20x
-   multiply,training,0.2459,0.1161,2.12x
-   matmul,forward,0.2344,0.2524,0.93x
-   matmul,training,1.0181,0.7902,1.29x
-   sum,forward,0.0252,0.0156,1.61x
-   sum,training,0.0980,0.0417,2.35x
-   mean,forward,0.0265,0.0166,1.60x
-   mean,training,0.1379,0.0441,3.13x
-   exp,forward,0.2746,0.2735,1.00x
-   exp,training,0.4021,0.3155,1.27x
-   tanh,forward,0.8701,0.8644,1.01x
-   tanh,training,2.9574,0.9173,3.22x
-   sigmoid,forward,0.6003,0.2948,2.04x
-   sigmoid,training,0.8715,0.3481,2.50x
-   softmax,forward,0.3613,0.3936,0.92x
-   softmax,training,0.5987,0.4989,1.20x
-   cross_entropy,forward,0.4615,0.4000,1.15x
-   cross_entropy,training,1.2784,0.8094,1.58x
+   add,forward,0.0474,0.0386,1.23x
+   add,training,0.1388,0.1001,1.39x
+   multiply,forward,0.0468,0.0372,1.26x
+   multiply,training,0.2300,0.1256,1.83x
+   matmul,forward,0.2342,0.2517,0.93x
+   matmul,training,0.9916,0.7954,1.25x
+   sum,forward,0.0231,0.0154,1.50x
+   sum,training,0.0929,0.0415,2.24x
+   mean,forward,0.0281,0.0166,1.69x
+   mean,training,0.1407,0.0432,3.26x
+   exp,forward,0.2535,0.2483,1.02x
+   exp,training,0.3622,0.2960,1.22x
+   tanh,forward,0.8047,0.8003,1.01x
+   tanh,training,2.7481,0.8477,3.24x
+   sigmoid,forward,0.5525,0.2643,2.09x
+   sigmoid,training,0.8174,0.3275,2.50x
+   softmax,forward,0.3421,0.3653,0.94x
+   softmax,training,0.5604,0.4780,1.17x
+   cross_entropy,forward,0.4343,0.3713,1.17x
+   cross_entropy,training,1.1473,0.7543,1.52x

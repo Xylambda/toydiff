@@ -4,9 +4,10 @@ from itertools import product
 from math import isclose, isfinite
 from typing import Callable
 
-from toydiff.core import Tensor, zeros_like
+from toydiff.core import Tensor
 from toydiff.dtypes import DType
 from toydiff.grad_mode import is_grad_enabled, no_grad
+from toydiff.ops import zeros_like
 from toydiff.utils import topological_sort
 
 

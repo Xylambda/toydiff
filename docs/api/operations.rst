@@ -10,3 +10,4 @@ input is the contribution sent back to that input.
 
 .. automodule:: toydiff.ops
    :members:
+   :exclude-members: apply

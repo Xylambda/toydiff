@@ -3,6 +3,10 @@
 G denotes the gradient arriving from a result. A barred input is the
 contribution sent back to that input. If an operation repeated values, backward
 sums those contributions back to the original input shape.
+
+Each derivative rule receives the input index, operands, result, incoming
+gradient, and operation options. It returns one contribution. The caller
+sums repeated dimensions and accumulates the contribution on that input.
 """
 
 from __future__ import annotations
@@ -23,6 +27,47 @@ from toydiff.exceptions import InplaceModificationError
 from toydiff.execution import execute
 from toydiff.grad_mode import is_grad_enabled
 
+__all__ = [
+    "abs",
+    "add",
+    "concatenate",
+    "cos",
+    "cosh",
+    "divide",
+    "empty",
+    "empty_like",
+    "exp",
+    "fma",
+    "log",
+    "matmul",
+    "max",
+    "maximum",
+    "mean",
+    "min",
+    "minimum",
+    "multiply",
+    "negative",
+    "ones",
+    "ones_like",
+    "power",
+    "reshape",
+    "sigmoid",
+    "sign",
+    "sin",
+    "sinh",
+    "squeeze",
+    "stack",
+    "std",
+    "subtract",
+    "sum",
+    "tan",
+    "transpose",
+    "unsqueeze",
+    "where",
+    "zeros",
+    "zeros_like",
+]
+
 _COMPARISONS: set[str] = {
     "equal",
     "greater",
@@ -31,6 +76,18 @@ _COMPARISONS: set[str] = {
     "less_equal",
 }
 _REDUCTIONS: set[str] = {"sum", "mean", "max", "min", "std"}
+_OPTIONS = {
+    **{name: {"axis", "keepdims"} for name in _REDUCTIONS},
+    "std": {"axis", "keepdims", "ddof"},
+    "softmax": {"axis"},
+    "log_softmax": {"axis"},
+    "concatenate": {"axis"},
+    "reshape": {"newshape", "order", "like"},
+    "transpose": {"axes"},
+    "slice": {"key"},
+    "scatter_add": {"shape", "key"},
+    "broadcast_to": {"shape"},
+}
 _TRANSCENDENTAL: set[str] = {
     "exp",
     "log",
@@ -295,14 +352,26 @@ def apply(operation: str, *values: Any, **attributes: Any) -> Tensor:
     Notes
     -----
     Convert inputs, choose a common dtype, and check shapes before calling the
-    backend. If needed, save one gradient rule and copies of the values it
-    needs. The where condition stays boolean.
+    backend. Only options understood by the operation are accepted. The
+    condition passed to ``where`` stays boolean.
 
     Examples
     --------
     >>> apply("multiply", Tensor([2.0, 3.0]), 2).tolist()
     [4.0, 6.0]
     """
+    if (
+        operation not in _RULES
+        and operation not in _COMPARISONS
+        and operation != "scatter_add"
+    ):
+        raise NotImplementedError(
+            f"Unsupported tensor operation: {operation!r}"
+        )
+    for key in attributes:
+        if key not in _OPTIONS.get(operation, ()):
+            raise TypeError(f"{operation} does not support option {key!r}")
+
     condition: Tensor | None = None
 
     if operation == "where":
@@ -320,7 +389,9 @@ def apply(operation: str, *values: Any, **attributes: Any) -> Tensor:
     for tensor in inputs[1:]:
         dtype = promote(dtype, tensor.dtype)
 
-    if operation in _TRANSCENDENTAL and not dtype.floating:
+    if not dtype.floating and (
+        operation == "divide" or operation in _TRANSCENDENTAL
+    ):
         dtype = DType.float64
 
     if operation in _REDUCTIONS or operation in {"softmax", "log_softmax"}:
@@ -361,18 +432,17 @@ def apply(operation: str, *values: Any, **attributes: Any) -> Tensor:
         output,
         backend,
         tracking=tracking,
-        parents=list(inputs) if tracking else None,
         op_name=operation if is_grad_enabled() else None,
     )
 
     if tracking:
-        result.backward_fn = _Node(
-            operation,
-            inputs,
-            attributes,
-            tuple(t._data for t in inputs),
-            result._data,
-        )
+        if operation == "concatenate":
+            axis = attributes["axis"]
+            offsets = [0]
+            for tensor in inputs:
+                offsets.append(offsets[-1] + tensor.shape[axis])
+            attributes["offsets"] = tuple(offsets)
+        result.backward_fn = _Node(operation, inputs, attributes)
 
     return result
 
@@ -389,26 +459,19 @@ class _Node:
         Original operands that receive accumulated gradient contributions.
     attributes : dict of str to object
         Forward options, copied to isolate mutable indices or permutations.
-    saved : tuple of object
-        Input arrays retained from forward evaluation.
-    output : object
-        Output array retained from forward evaluation.
     tracked_inputs : tuple of bool
         Tracking choices captured at forward evaluation; later changes to a
         leaf cannot invent a missing gradient edge.
 
     Notes
     -----
-    Keep input tensors, copied values, and the rule name. The result holds this
-    record, so the record does not hold the result tensor. This avoids a
-    reference cycle. Saved write counters let backward detect later edits.
+    The result owns this record. Backward checks the write counters before
+    reading the original tensors, so no additional arrays need to be saved.
     """
 
     operation: str
     inputs: tuple[Tensor, ...]
     attributes: dict[str, Any]
-    saved: tuple[Any, ...]
-    output: Any
     tracked_inputs: tuple[bool, ...] = field(init=False)
     versions: tuple[int, ...] = field(init=False)
 
@@ -421,8 +484,9 @@ class _Node:
             Copies mutable forward attributes so later caller edits cannot
             change the saved backward rule.
         """
-        if self.attributes:
+        if self.operation in {"slice", "transpose"}:
             self.attributes = deepcopy(self.attributes)
+        self.attributes["_op"] = self.operation
         self.tracked_inputs = tuple(t.track_gradient for t in self.inputs)
         self.versions = tuple(t._version for t in self.inputs)
 
@@ -476,22 +540,26 @@ class _Node:
         Half-precision operands and gradients use float32 working values;
         accumulation converts each contribution to its receiving leaf dtype.
         """
-        backend = result.backend
-
-        inputs = tuple(Tensor._from_data(data, backend) for data in self.saved)
-        output = Tensor._from_data(self.output, backend)
-        inputs = tuple(
-            t._cast(DType.float32) if t.dtype == DType.float16 else t
-            for t in inputs
-        )
-
-        if output.dtype == DType.float16:
-            output = output._cast(DType.float32)
-
-        if gradient.dtype == DType.float16:
-            gradient = gradient._cast(DType.float32)
-
+        inputs = self.inputs
+        output = result
         rule = _RULES[self.operation]
+        dtype = result.dtype
+        half = dtype == DType.float16
+        if half:
+            dtype = DType.float32
+            output = result._cast(dtype)
+            gradient = gradient._cast(dtype)
+
+        # only arithmetic rules need the promoted operand values
+        if (half or len(inputs) > 1) and rule not in (
+            _identity_vjp,
+            _subtract_vjp,
+            _where_vjp,
+            _concatenate_vjp,
+        ):
+            inputs = tuple(
+                t if t.dtype == dtype else t._cast(dtype) for t in inputs
+            )
 
         for index, tensor in enumerate(self.inputs):
             if self.tracked_inputs[index] and tensor.track_gradient:
@@ -500,7 +568,7 @@ class _Node:
                     inputs,
                     output,
                     gradient,
-                    {**self.attributes, "_op": self.operation},
+                    self.attributes,
                 )
                 tensor._accumulate_gradient(
                     _sum_to_shape(contribution, tensor.shape)
@@ -601,26 +669,7 @@ def _identity_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Pass the gradient through unchanged.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        The incoming gradient, unchanged.
-    """
+    """Pass the gradient through unchanged."""
     return gradient
 
 
@@ -631,26 +680,7 @@ def _subtract_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Negate the gradient for the subtracted input.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        The gradient, negated for the right input.
-    """
+    """Negate the gradient for the subtracted input."""
     return gradient if index == 0 else -gradient
 
 
@@ -661,26 +691,7 @@ def _multiply_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Multiply the gradient by the other input.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        The gradient times the other input.
-    """
+    """Multiply the gradient by the other input."""
     return gradient * inputs[1 - index]
 
 
@@ -691,26 +702,7 @@ def _divide_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Apply the derivative of division.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        The gradient times the requested quotient derivative.
-    """
+    """Apply the derivative of division."""
     left, right = inputs
     return gradient / right if index == 0 else -gradient * left / (right**2)
 
@@ -722,26 +714,7 @@ def _power_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Calculate the requested base or exponent gradient.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        The requested base or exponent gradient.
-    """
+    """Calculate the requested base or exponent gradient."""
     base, exponent = inputs
 
     if index == 0:
@@ -766,26 +739,7 @@ def _unary_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Multiply by the operation's derivative.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        The gradient times the local derivative.
-    """
+    """Multiply by the operation's derivative."""
     return gradient * _DERIVATIVES[attrs["_op"]](inputs[0], output)
 
 
@@ -796,26 +750,7 @@ def _extreme_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Send gradients to winners and split exact ties.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        Gradients for winning values, split equally at exact ties.
-    """
+    """Send gradients to winners and split exact ties."""
     left, right = inputs[index], inputs[1 - index]
     winner = left > right if attrs["_op"] == "maximum" else left < right
     weight = where(apply("equal", left, right), 0.5, where(winner, 1, 0))
@@ -831,26 +766,7 @@ def _reduce_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Spread a reduced result's gradient back to its inputs.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        Gradients spread back to the input shape.
-    """
+    """Spread a reduced result's gradient back to its inputs."""
     tensor = inputs[0]
     axes, keepdims = attrs["axis"], attrs.get("keepdims", False)
     incoming = _restore(gradient, tensor.shape, axes, keepdims)
@@ -885,36 +801,8 @@ def _reshape_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Reshape the gradient to the original input shape.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        Gradient reshaped to the original input dimensions.
-
-    Notes
-    -----
-    Backward supplies the saved inputs and the arriving gradient. The caller
-    sums repeated contributions to match the original input shape, then adds
-    them to its gradient. These steps do not record another gradient history.
-
-    Order A follows the original input's memory order. The arriving gradient
-    may have a different layout, so the like argument tells the backend which
-    input to follow. The engine does not need to inspect library array flags.
-    """
+    """Reshape the gradient to the original input shape. Order A follows the
+    input layout."""
     options: dict[str, Any] = {"order": attrs.get("order", "C")}
 
     if options["order"] == "A":
@@ -930,26 +818,7 @@ def _transpose_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Undo the forward axis permutation.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        Gradient with the forward axis permutation undone.
-    """
+    """Undo the forward axis permutation."""
     axes = attrs.get("axes")
     axes = tuple(reversed(range(inputs[0].ndim))) if axes is None else axes
     axes = tuple(axis % inputs[0].ndim for axis in axes)
@@ -964,26 +833,7 @@ def _matmul_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Calculate one input's matrix-product gradient.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        One input's gradient; the caller sums repeated batch contributions.
-    """
+    """Calculate one input's matrix-product gradient."""
     left, right = inputs
     a = left.reshape((1, left.shape[0])) if left.ndim == 1 else left
     b = right.reshape((right.shape[0], 1)) if right.ndim == 1 else right
@@ -1024,26 +874,7 @@ def _slice_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Add selected gradients back to their original positions.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        Input-shaped gradient, adding contributions for repeated indices.
-    """
+    """Add selected gradients back to their original positions."""
     return apply(
         "scatter_add", gradient, shape=inputs[0].shape, key=attrs["key"]
     )
@@ -1056,26 +887,7 @@ def _where_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Send gradients through the selected branch.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        Gradients for the selected branch.
-    """
+    """Send gradients through the selected branch."""
     return (
         where(inputs[0], gradient, 0)
         if index == 1
@@ -1090,26 +902,7 @@ def _normalized_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Calculate softmax or log-softmax gradients.
-
-    Parameters
-    ----------
-    index : int
-        Which input to differentiate.
-    inputs : tuple[Tensor, ...]
-        Saved input tensors.
-    output : Tensor
-        Saved result.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict of str to object
-        Operation options; "_op" gives its name.
-
-    Returns
-    -------
-    Tensor
-        Softmax or log-softmax gradients with the input shape.
-    """
+    """Calculate softmax or log-softmax gradients."""
     axes = attrs["axis"]
 
     if attrs["_op"] == "log_softmax":
@@ -1118,6 +911,21 @@ def _normalized_vjp(
     return output * (
         gradient - (gradient * output).sum(axis=axes, keepdims=True)
     )
+
+
+def _concatenate_vjp(
+    index: int,
+    inputs: tuple[Tensor, ...],
+    output: Tensor,
+    gradient: Tensor,
+    attrs: dict[str, Any],
+) -> Tensor:
+    """Return the gradient slice belonging to one joined input."""
+    axis = attrs["axis"]
+    offsets = attrs["offsets"]
+    key = [slice(None)] * gradient.ndim
+    key[axis] = slice(offsets[index], offsets[index + 1])
+    return gradient[tuple(key)]
 
 
 _DERIVATIVES: dict[str, Callable[[Tensor, Tensor], Tensor]] = {
@@ -1148,6 +956,7 @@ _RULES.update(
     maximum=_extreme_vjp,
     minimum=_extreme_vjp,
     copy=_identity_vjp,
+    concatenate=_concatenate_vjp,
     reshape=_reshape_vjp,
     transpose=_transpose_vjp,
     matmul=_matmul_vjp,
@@ -1159,7 +968,7 @@ _RULES.update(
 )
 
 
-def add(left: Any, right: Any, **kwargs: Any) -> Tensor:
+def add(left: Any, right: Any) -> Tensor:
     r"""Add operands with broadcast-aware gradients.
 
     Parameters
@@ -1168,8 +977,6 @@ def add(left: Any, right: Any, **kwargs: Any) -> Tensor:
         Left operand; Tensor or broadcastable array-like constant.
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1187,10 +994,10 @@ def add(left: Any, right: Any, **kwargs: Any) -> Tensor:
     >>> add(Tensor([[1.0], [2.0]]), [10.0, 20.0]).tolist()
     [[11.0, 21.0], [12.0, 22.0]]
     """
-    return apply("add", left, right, **kwargs)
+    return apply("add", left, right)
 
 
-def subtract(left: Any, right: Any, **kwargs: Any) -> Tensor:
+def subtract(left: Any, right: Any) -> Tensor:
     r"""Subtract operands with opposite backward signs.
 
     Parameters
@@ -1199,8 +1006,6 @@ def subtract(left: Any, right: Any, **kwargs: Any) -> Tensor:
         Left operand; Tensor or broadcastable array-like constant.
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1218,10 +1023,10 @@ def subtract(left: Any, right: Any, **kwargs: Any) -> Tensor:
     >>> subtract(Tensor([3.0, 5.0]), 1).tolist()
     [2.0, 4.0]
     """
-    return apply("subtract", left, right, **kwargs)
+    return apply("subtract", left, right)
 
 
-def multiply(left: Any, right: Any, **kwargs: Any) -> Tensor:
+def multiply(left: Any, right: Any) -> Tensor:
     r"""Multiply elementwise and sum any broadcast gradient dimensions.
 
     Parameters
@@ -1230,8 +1035,6 @@ def multiply(left: Any, right: Any, **kwargs: Any) -> Tensor:
         Left operand; Tensor or broadcastable array-like constant.
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1249,10 +1052,10 @@ def multiply(left: Any, right: Any, **kwargs: Any) -> Tensor:
     >>> multiply(Tensor([2.0, 3.0]), 4).tolist()
     [8.0, 12.0]
     """
-    return apply("multiply", left, right, **kwargs)
+    return apply("multiply", left, right)
 
 
-def divide(left: Any, right: Any, **kwargs: Any) -> Tensor:
+def divide(left: Any, right: Any) -> Tensor:
     r"""Divide elementwise with backend-independent quotient derivatives.
 
     Parameters
@@ -1261,13 +1064,11 @@ def divide(left: Any, right: Any, **kwargs: Any) -> Tensor:
         Left operand; Tensor or broadcastable array-like constant.
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Quotient, using the shared shape. Integer inputs give floats.
+        Quotient, using the shared shape. Integer inputs give float64.
 
     Notes
     -----
@@ -1281,10 +1082,10 @@ def divide(left: Any, right: Any, **kwargs: Any) -> Tensor:
     >>> divide(Tensor([2.0, 6.0]), 2).tolist()
     [1.0, 3.0]
     """
-    return apply("divide", left, right, **kwargs)
+    return apply("divide", left, right)
 
 
-def power(base: Any, exponent: Any, **kwargs: Any) -> Tensor:
+def power(base: Any, exponent: Any) -> Tensor:
     r"""Raise values to a power, evaluating only requested derivatives.
 
     Parameters
@@ -1293,8 +1094,6 @@ def power(base: Any, exponent: Any, **kwargs: Any) -> Tensor:
         Base values; Tensor or array-like constant.
     exponent : Tensor or array_like
         Exponent values; Tensor or array-like constant.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1316,18 +1115,16 @@ def power(base: Any, exponent: Any, **kwargs: Any) -> Tensor:
     >>> power(Tensor([-2.0, 3.0]), 2).tolist()
     [4.0, 9.0]
     """
-    return apply("power", base, exponent, **kwargs)
+    return apply("power", base, exponent)
 
 
-def negative(tensor: Any, **kwargs: Any) -> Tensor:
+def negative(tensor: Any) -> Tensor:
     r"""Negate values; the local derivative is :math:`-1`.
 
     Parameters
     ----------
     tensor : Tensor or array_like
         Tensor or values to turn into a tensor.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1339,7 +1136,7 @@ def negative(tensor: Any, **kwargs: Any) -> Tensor:
     >>> negative(Tensor([-1.0, 2.0])).tolist()
     [1.0, -2.0]
     """
-    return apply("negative", tensor, **kwargs)
+    return apply("negative", tensor)
 
 
 def exp(tensor: Any) -> Tensor:
@@ -1363,15 +1160,13 @@ def exp(tensor: Any) -> Tensor:
     return apply("exp", tensor)
 
 
-def log(tensor: Any, **kwargs: Any) -> Tensor:
+def log(tensor: Any) -> Tensor:
     r"""Compute :math:`\log x`, with backward :math:`G/x` for positive x.
 
     Parameters
     ----------
     tensor : Tensor or array_like
         Tensor or values to turn into a tensor.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1383,18 +1178,16 @@ def log(tensor: Any, **kwargs: Any) -> Tensor:
     >>> log(Tensor([1.0])).tolist()
     [0.0]
     """
-    return apply("log", tensor, **kwargs)
+    return apply("log", tensor)
 
 
-def sin(tensor: Any, **kwargs: Any) -> Tensor:
+def sin(tensor: Any) -> Tensor:
     r"""Compute sine in radians, with backward :math:`G\cos x`.
 
     Parameters
     ----------
     tensor : Tensor or array_like
         Tensor or values to turn into a tensor.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1406,18 +1199,16 @@ def sin(tensor: Any, **kwargs: Any) -> Tensor:
     >>> sin(Tensor([0.0])).tolist()
     [0.0]
     """
-    return apply("sin", tensor, **kwargs)
+    return apply("sin", tensor)
 
 
-def cos(tensor: Any, **kwargs: Any) -> Tensor:
+def cos(tensor: Any) -> Tensor:
     r"""Compute cosine in radians, with backward :math:`-G\sin x`.
 
     Parameters
     ----------
     tensor : Tensor or array_like
         Tensor or values to turn into a tensor.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1429,18 +1220,16 @@ def cos(tensor: Any, **kwargs: Any) -> Tensor:
     >>> cos(Tensor([0.0])).tolist()
     [1.0]
     """
-    return apply("cos", tensor, **kwargs)
+    return apply("cos", tensor)
 
 
-def tan(tensor: Any, **kwargs: Any) -> Tensor:
+def tan(tensor: Any) -> Tensor:
     r"""Compute tangent in radians, with backward :math:`G/\cos^2x`.
 
     Parameters
     ----------
     tensor : Tensor or array_like
         Tensor or values to turn into a tensor.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1452,10 +1241,10 @@ def tan(tensor: Any, **kwargs: Any) -> Tensor:
     >>> tan(Tensor([0.0])).tolist()
     [0.0]
     """
-    return apply("tan", tensor, **kwargs)
+    return apply("tan", tensor)
 
 
-def sigmoid(tensor: Any, **kwargs: Any) -> Tensor:
+def sigmoid(tensor: Any) -> Tensor:
     r"""Compute the stable logistic function using backend functions or simpler
     operations.
 
@@ -1463,8 +1252,6 @@ def sigmoid(tensor: Any, **kwargs: Any) -> Tensor:
     ----------
     tensor : Tensor or array_like
         Tensor or values to turn into a tensor.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1482,7 +1269,7 @@ def sigmoid(tensor: Any, **kwargs: Any) -> Tensor:
     >>> sigmoid(Tensor([0.0])).tolist()
     [0.5]
     """
-    return apply("sigmoid", tensor, **kwargs)
+    return apply("sigmoid", tensor)
 
 
 def sign(tensor: Any) -> Tensor:
@@ -1542,7 +1329,7 @@ def abs(tensor: Any) -> Tensor:
     return apply("absolute", tensor)
 
 
-def maximum(left: Any, right: Any, **kwargs: Any) -> Tensor:
+def maximum(left: Any, right: Any) -> Tensor:
     r"""Take elementwise maxima with shared exact-tie gradients.
 
     Parameters
@@ -1551,8 +1338,6 @@ def maximum(left: Any, right: Any, **kwargs: Any) -> Tensor:
         Left operand; Tensor or broadcastable array-like constant.
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1578,10 +1363,10 @@ def maximum(left: Any, right: Any, **kwargs: Any) -> Tensor:
     >>> maximum(Tensor([1.0, 4.0]), 2).tolist()
     [2.0, 4.0]
     """
-    return apply("maximum", left, right, **kwargs)
+    return apply("maximum", left, right)
 
 
-def minimum(left: Any, right: Any, **kwargs: Any) -> Tensor:
+def minimum(left: Any, right: Any) -> Tensor:
     r"""Take elementwise minima with shared exact-tie gradients.
 
     Parameters
@@ -1590,8 +1375,6 @@ def minimum(left: Any, right: Any, **kwargs: Any) -> Tensor:
         Left operand; Tensor or broadcastable array-like constant.
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1617,10 +1400,10 @@ def minimum(left: Any, right: Any, **kwargs: Any) -> Tensor:
     >>> minimum(Tensor([1.0, 4.0]), 2).tolist()
     [1.0, 2.0]
     """
-    return apply("minimum", left, right, **kwargs)
+    return apply("minimum", left, right)
 
 
-def matmul(left: Any, right: Any, **kwargs: Any) -> Tensor:
+def matmul(left: Any, right: Any) -> Tensor:
     r"""Multiply vectors, matrices, or broadcast batches.
 
     Parameters
@@ -1629,8 +1412,6 @@ def matmul(left: Any, right: Any, **kwargs: Any) -> Tensor:
         Left operand; Tensor or broadcastable array-like constant.
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1658,7 +1439,7 @@ def matmul(left: Any, right: Any, **kwargs: Any) -> Tensor:
     >>> matmul(ones((2, 3)), ones((3, 4))).shape
     (2, 4)
     """
-    return apply("matmul", left, right, **kwargs)
+    return apply("matmul", left, right)
 
 
 def fma(left: Any, right: Any, bias: Any) -> Tensor:
@@ -1812,7 +1593,6 @@ def sum(
     tensor: Any,
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
-    **kwargs: Any,
 ) -> Tensor:
     r"""Sum a reduction group, broadcasting :math:`G` to every member.
 
@@ -1824,8 +1604,6 @@ def sum(
         Dimensions to combine; None selects all.
     keepdims : bool, optional
         Keep combined dimensions with length one.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1847,7 +1625,7 @@ def sum(
     >>> sum(x, axis=1, keepdims=True).shape
     (2, 1)
     """
-    return apply("sum", tensor, axis=axis, keepdims=keepdims, **kwargs)
+    return apply("sum", tensor, axis=axis, keepdims=keepdims)
 
 
 def mean(
@@ -1899,7 +1677,6 @@ def max(
     tensor: Any,
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
-    **kwargs: Any,
 ) -> Tensor:
     r"""Reduce maxima and share gradients among exactly tied winners.
 
@@ -1911,8 +1688,6 @@ def max(
         Dimensions to combine; None selects all.
     keepdims : bool, optional
         Keep combined dimensions with length one.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1944,14 +1719,13 @@ def max(
     >>> max(Tensor([[1.0, 5.0], [3.0, 2.0]]), axis=0).tolist()
     [3.0, 5.0]
     """
-    return apply("max", tensor, axis=axis, keepdims=keepdims, **kwargs)
+    return apply("max", tensor, axis=axis, keepdims=keepdims)
 
 
 def min(
     tensor: Any,
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
-    **kwargs: Any,
 ) -> Tensor:
     r"""Reduce minima and share gradients among exactly tied winners.
 
@@ -1963,8 +1737,6 @@ def min(
         Dimensions to combine; None selects all.
     keepdims : bool, optional
         Keep combined dimensions with length one.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1995,7 +1767,7 @@ def min(
     >>> min(Tensor([[1.0, 5.0], [3.0, 2.0]]), axis=1).tolist()
     [1.0, 2.0]
     """
-    return apply("min", tensor, axis=axis, keepdims=keepdims, **kwargs)
+    return apply("min", tensor, axis=axis, keepdims=keepdims)
 
 
 def std(
@@ -2135,7 +1907,6 @@ def ones(
     track_gradient: bool = False,
     *,
     backend: str | Backend | None = None,
-    **kwargs: Any,
 ) -> Tensor:
     """Create a constant one leaf in an explicit dtype and backend.
 
@@ -2149,8 +1920,6 @@ def ones(
         Whether to calculate gradients for this tensor.
     backend : str or Backend or None, optional
         Backend name or object; None uses the current choice.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -2163,7 +1932,7 @@ def ones(
     [[1.0], [1.0]]
     """
     return _factory(
-        "full", shape, dtype, track_gradient, backend, fill_value=1, **kwargs
+        "full", shape, dtype, track_gradient, backend, fill_value=1
     )
 
 
@@ -2173,7 +1942,6 @@ def zeros(
     track_gradient: bool = False,
     *,
     backend: str | Backend | None = None,
-    **kwargs: Any,
 ) -> Tensor:
     """Create a constant zero leaf in an explicit dtype and backend.
 
@@ -2187,8 +1955,6 @@ def zeros(
         Whether to calculate gradients for this tensor.
     backend : str or Backend or None, optional
         Backend name or object; None uses the current choice.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -2201,7 +1967,7 @@ def zeros(
     [0.0, 0.0]
     """
     return _factory(
-        "full", shape, dtype, track_gradient, backend, fill_value=0, **kwargs
+        "full", shape, dtype, track_gradient, backend, fill_value=0
     )
 
 
@@ -2211,7 +1977,6 @@ def empty(
     track_gradient: bool = False,
     *,
     backend: str | Backend | None = None,
-    **kwargs: Any,
 ) -> Tensor:
     """Allocate an uninitialized leaf; its values have no promised meaning.
 
@@ -2225,8 +1990,6 @@ def empty(
         Whether to calculate gradients for this tensor.
     backend : str or Backend or None, optional
         Backend name or object; None uses the current choice.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -2239,16 +2002,15 @@ def empty(
     >>> x.assign([4.0, 5.0]).tolist()
     [4.0, 5.0]
     """
-    return _factory("empty", shape, dtype, track_gradient, backend, **kwargs)
+    return _factory("empty", shape, dtype, track_gradient, backend)
 
 
 def ones_like(
     tensor: Tensor,
-    dtype: Any = DType.float32,
+    dtype: Any = None,
     track_gradient: bool = False,
-    **kwargs: Any,
 ) -> Tensor:
-    """Create ones with matching shape/backend and the legacy float32 default.
+    """Create ones with matching shape, backend, and dtype by default.
 
     Parameters
     ----------
@@ -2258,8 +2020,6 @@ def ones_like(
         Number type, such as "float32".
     track_gradient : bool, optional
         Whether to calculate gradients for this tensor.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -2270,8 +2030,6 @@ def ones_like(
     --------
     >>> x = Tensor([1.0, 2.0], dtype="float64")
     >>> ones_like(x).dtype.value
-    'float32'
-    >>> ones_like(x, dtype=None).dtype.value
     'float64'
     """
     return ones(
@@ -2279,15 +2037,13 @@ def ones_like(
         dtype or tensor.dtype,
         track_gradient,
         backend=tensor.backend,
-        **kwargs,
     )
 
 
 def zeros_like(
     tensor: Tensor,
-    dtype: Any = DType.float32,
+    dtype: Any = None,
     track_gradient: bool = False,
-    **kwargs: Any,
 ) -> Tensor:
     """Create zeros with matching shape and backend.
 
@@ -2299,8 +2055,6 @@ def zeros_like(
         Number type, such as "float32".
     track_gradient : bool, optional
         Whether to calculate gradients for this tensor.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -2318,15 +2072,13 @@ def zeros_like(
         dtype or tensor.dtype,
         track_gradient,
         backend=tensor.backend,
-        **kwargs,
     )
 
 
 def empty_like(
     tensor: Tensor,
-    dtype: Any = DType.float32,
+    dtype: Any = None,
     track_gradient: bool = False,
-    **kwargs: Any,
 ) -> Tensor:
     """Allocate matching shape and backend without initializing numerical values.
 
@@ -2338,8 +2090,6 @@ def empty_like(
         Number type, such as "float32".
     track_gradient : bool, optional
         Whether to calculate gradients for this tensor.
-    **kwargs : object
-        Extra options passed to the backend function.
 
     Returns
     -------
@@ -2357,7 +2107,6 @@ def empty_like(
         dtype or tensor.dtype,
         track_gradient,
         backend=tensor.backend,
-        **kwargs,
     )
 
 
@@ -2540,42 +2289,3 @@ def squeeze(
     return tensor.reshape(
         tuple(s for i, s in enumerate(tensor.shape) if i not in axes)
     )
-
-
-def _concatenate_vjp(
-    index: int,
-    inputs: tuple[Tensor, ...],
-    output: Tensor,
-    gradient: Tensor,
-    attrs: dict[str, Any],
-) -> Tensor:
-    """Return the gradient slice belonging to one joined input.
-
-    Parameters
-    ----------
-    index : int
-        Input position.
-    inputs : tuple of Tensor
-        Saved inputs.
-    output : Tensor
-        Saved result, unused by this rule.
-    gradient : Tensor
-        Gradient arriving from the result.
-    attrs : dict
-        Join axis.
-
-    Returns
-    -------
-    Tensor
-        Slice with the original input shape.
-    """
-    axis = attrs["axis"]
-    start = 0
-    for tensor in inputs[:index]:
-        start += tensor.shape[axis]
-    key = [slice(None)] * gradient.ndim
-    key[axis] = slice(start, start + inputs[index].shape[axis])
-    return gradient[tuple(key)]
-
-
-_RULES["concatenate"] = _concatenate_vjp

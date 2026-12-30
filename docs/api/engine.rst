@@ -5,7 +5,6 @@ These helpers support the operations described in the design guide. They
 are implementation details and may change as the library grows.
 
 .. autofunction:: toydiff.ops.apply
-   :no-index:
 
 .. autofunction:: toydiff.ops._axes
 

@@ -78,13 +78,18 @@ See the [usage guide](docs/usage.rst) for the training loop and the
 ```bash
 sphinx-build -W -b html docs docs/_build/html
 pytest -q
-black -l 79 --check src tests examples/*.py
-ruff check src tests examples/*.py
+black -l 79 --check src tests examples profiling docs/conf.py
+ruff check .
 unref check
 ```
 
 Open `docs/_build/html/index.html` to read the guide and API reference,
 including equations and examples. Generated HTML is ignored by Git.
+For a documentation-only environment, install `pip install '.[docs]'`.
+The API pages inspect both backends, so this extra includes PyTorch.
+
+See [related libraries](ALTERNATIVES.md) for other approaches to automatic
+differentiation.
 
 ## Benchmarks
 

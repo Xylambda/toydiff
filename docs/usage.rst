@@ -37,6 +37,24 @@ Python values use float32 by default. Arrays keep their dtype, which is
 the kind and precision of their numbers. Set ``dtype="float64"`` when you
 need more precision.
 
+``tdf.zeros_like(x)`` and the other ``*_like`` factories use the shape,
+backend, and dtype of ``x``. Dividing two integer tensors gives float64.
+Iterating over a tensor yields slices that keep their gradient history.
+
+Operations accept the options in their signatures. For example, to sum
+only positive values, choose them with ``where`` before reducing:
+
+.. code-block:: python
+
+   scores = tdf.Tensor([-2.0, 3.0], track_gradient=True)
+   total = tdf.where(scores > 0, scores, 0).sum()
+   total.backward()
+   print(scores.gradient.tolist())  # [0.0, 1.0]
+
+The negative score contributed zero, so changing it slightly leaves the
+sum unchanged. For scaled addition, write ``x + 3 * scores`` so backward
+also sees the factor of three.
+
 Find a derivative
 -----------------
 

@@ -103,30 +103,6 @@ class Backend(Protocol):
         """
         ...
 
-    def equal(self, left: Any, right: Any) -> bool:
-        """Compare values exactly, treating matching NaNs as equal.
-
-        Parameters
-        ----------
-        left : object
-            Array stored by this backend.
-        right : object
-            Array stored by this backend.
-
-        Returns
-        -------
-        bool
-            True only when shape, dtype, and values match exactly; matching
-            NaNs count as equal.
-
-        Notes
-        -----
-        Positive and negative zero are distinguished because their signs can
-        affect division and other later computations. Matching NaNs are treated
-        as unchanged, irrespective of their payload or sign.
-        """
-        ...
-
     def assign(self, destination: Any, source: Any) -> None:
         """Copy values into existing compatible storage.
 

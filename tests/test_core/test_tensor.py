@@ -195,7 +195,7 @@ def test_copy_preserves_values_and_gradient_path():
 
 def test_invalid_leaf_operation_name():
     """Leaf tensors cannot claim to be produced by an operation."""
-    with pytest.raises(ValueError):
+    with pytest.raises(TypeError):
         tdf.Tensor([1.0], is_leaf=True, op_name="Add")
 
 
@@ -203,7 +203,7 @@ def test_iteration_length_and_repr():
     """Tensor inspection should expose its values without changing them."""
     tensor = tdf.Tensor([[1.0, 2.0], [3.0, 4.0]])
     assert len(tensor) == 2
-    np.testing.assert_array_equal(list(tensor), tensor.numpy())
+    assert [row.tolist() for row in tensor] == tensor.tolist()
     assert "Tensor" in repr(tensor) and "track_gradient=False" in repr(tensor)
     assert "Backward" in repr(tensor + tensor)
 

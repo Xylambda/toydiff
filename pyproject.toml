@@ -30,6 +30,7 @@ Repository = "https://github.com/Xylambda/toydiff"
 docs = [
     "shibuya>=2026.7.12",
     "sphinx>=8",
+    "torch>=2.2",
 ]
 torch = ["torch>=2.2"]
 test = [
@@ -39,8 +40,7 @@ test = [
 ]
 profile = [
     "matplotlib>=3.8",
-    "perfplot>=0.10",
-    "snakeviz>=2.2",
+    "torch>=2.2",
 ]
 
 [dependency-groups]

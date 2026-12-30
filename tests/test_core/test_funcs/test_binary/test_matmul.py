@@ -31,5 +31,3 @@ def test_matmul():
     np.testing.assert_allclose(
         t2.gradient.numpy(), t2_torch.grad.numpy(), rtol=RTOL
     )
-
-    # TODO: test 3d

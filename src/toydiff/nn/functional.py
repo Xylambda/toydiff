@@ -68,7 +68,6 @@ def sigmoid(tensor: Tensor) -> Tensor:
 def softmax(
     tensor: Tensor,
     axis: int | tuple[int, ...] | None = None,
-    keepdims: bool = False,
 ) -> Tensor:
     r"""Turn scores into probabilities along the chosen dimensions.
 
@@ -78,8 +77,6 @@ def softmax(
         Input scores.
     axis : int or tuple of int, optional
         Dimensions to combine; None selects all.
-    keepdims : bool, optional
-        Keep combined dimensions with length one.
 
     Returns
     -------
@@ -114,7 +111,6 @@ def softmax(
 def log_softmax(
     tensor: Tensor,
     axis: int | tuple[int, ...] | None = None,
-    keepdims: bool = False,
 ) -> Tensor:
     r"""Calculate log probabilities along the chosen dimensions.
 
@@ -124,14 +120,11 @@ def log_softmax(
         Input scores or activation values.
     axis : int or tuple[int, ...] or None, optional
         Dimensions to combine; None selects all.
-    keepdims : bool, optional
-        Keep combined dimensions with length one.
 
     Returns
     -------
     Tensor
-        Input-shaped log probabilities evaluated from shifted scores; keepdims
-        does not change the result shape.
+        Input-shaped log probabilities evaluated from shifted scores.
 
     Notes
     -----
@@ -158,7 +151,6 @@ def log_softmax(
 def softmin(
     tensor: Tensor,
     axis: int | tuple[int, ...] | None = None,
-    keepdims: bool = False,
 ) -> Tensor:
     r"""Return :math:`\operatorname{softmax}(-x)` over the requested axes.
 
@@ -168,8 +160,6 @@ def softmin(
         Input scores or activation values.
     axis : int or tuple[int, ...] or None, optional
         Dimensions to combine; None selects all.
-    keepdims : bool, optional
-        Keep combined dimensions with length one.
 
     Returns
     -------
@@ -188,7 +178,7 @@ def softmin(
     >>> softmin(Tensor([1.0, 1.0])).tolist()
     [0.5, 0.5]
     """
-    return softmax(-tensor, axis=axis, keepdims=keepdims)
+    return softmax(-tensor, axis=axis)
 
 
 def tanh(tensor: Tensor) -> Tensor:
