@@ -1,4 +1,4 @@
-"""Backend-independent initializers preserving parameter identity and dtype."""
+"""Fill model weights before training."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ __all__ = ["kaiming_uniform"]
 
 
 def kaiming_uniform(tensor: Tensor, gain: float = 1) -> None:
-    r"""Fill floating-point weights using the complete input fan.
+    r"""Fill weights with uniformly sampled values.
 
     Parameters
     ----------
@@ -41,13 +41,10 @@ def kaiming_uniform(tensor: Tensor, gain: float = 1) -> None:
         b=\frac{\sqrt3\,\mathrm{gain}}{\sqrt{\mathrm{fan}_{in}}},\quad
         \operatorname{Var}(W)=\frac{\mathrm{gain}^2}{\mathrm{fan}_{in}}.
 
-    For shape (out, in, spatial...), fan-in includes every spatial dimension.
-    With gain=sqrt(2), variance is 2/fan-in, compensating for ReLU discarding
-    negative activations under independent, centered-input assumptions.
-
-    Empty weights are left unchanged and consume no random samples. A
-    vector uses fan-in one; scalar tensors are rejected because they have
-    no input-feature dimension. Sampling uses the tensor's own backend.
+    fan-in is the number of inputs to one output, including spatial positions
+    for convolution weights. gain=sqrt(2) is useful before ReLU, which removes
+    negative values. A vector uses fan-in one. Empty tensors are unchanged;
+    scalars are rejected.
 
     Examples
     --------

@@ -1,4 +1,4 @@
-"""Backend-owned float32 random constructors with explicit factory selection."""
+"""Create float32 random tensors on the chosen backend."""
 
 from __future__ import annotations
 
@@ -23,15 +23,15 @@ def rand(
     shape : tuple of int
         Requested dimensions.
     track_gradient : bool, optional
-        Whether the independent leaf should accumulate gradients.
+        Whether to calculate gradients for this tensor.
     backend : str or Backend, optional
-        Execution adapter; otherwise use the current factory default.
+        Backend name or object; None uses the current choice.
 
     Returns
     -------
     Tensor
-        Independent float32 leaf on the resolved backend, with the
-        requested dimensions and gradient-tracking setting.
+        Independent float32 leaf on the resolved backend, with the requested
+        dimensions and gradient-tracking setting.
 
     Examples
     --------
@@ -56,17 +56,17 @@ def randn(
     Parameters
     ----------
     shape : int or tuple[int, ...]
-        Requested dimensions; an integer specifies a one-dimensional shape.
+        Shape; an integer gives the length of a vector.
     track_gradient : bool, optional
-        Whether the floating-point leaf should accumulate gradients.
+        Whether to calculate gradients for this tensor.
     backend : str or Backend or None, optional
-        Adapter or registered name; None uses the current factory default.
+        Backend name or object; None uses the current choice.
 
     Returns
     -------
     Tensor
-        Independent float32 leaf on the resolved backend, with the
-        requested dimensions and gradient-tracking setting.
+        Independent float32 leaf on the resolved backend, with the requested
+        dimensions and gradient-tracking setting.
 
     Examples
     --------

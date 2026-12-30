@@ -44,6 +44,7 @@ dev = [
     "black>=24",
     "build>=1.2",
     "ruff>=0.9",
+    "unref>=0.9.4",
 ]
 
 [tool.setuptools.packages.find]
@@ -60,6 +61,15 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.unref]
+cache-dir = ".cache/unref"
+
+[[tool.unref.overrides]]
+# public methods may be used outside this repository
+paths = ["src/toydiff/core.py"]
+class-names = ["Tensor"]
+used-names = ["to_backend", "max", "min"]
 
 [tool.pytest.ini_options]
 minversion = "8.0"

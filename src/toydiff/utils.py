@@ -1,4 +1,4 @@
-"""Backend-independent graph traversal and legacy broadcast utilities."""
+"""Walk calculation history and handle older array-based calls."""
 
 from __future__ import annotations
 
@@ -23,10 +23,8 @@ def topological_sort(last: Tensor) -> list[Tensor]:
 
     Notes
     -----
-    The traversal uses an explicit stack instead of Python recursion, so
-    long computation chains do not consume the interpreter call stack.
-    Shared parents appear once in the output, even when multiple branches
-    use them. The input must be an acyclic computation graph.
+    Use a stack rather than recursive calls, so long chains work. Include each
+    shared input once. The calculation must have no cycles.
 
     Examples
     --------
@@ -77,8 +75,8 @@ def gradient_collapse(
 ) -> tuple[Any, Any]:
     """Return legacy NumPy gradients after summing broadcast repetitions.
 
-    This is an explicit host-array interoperability helper. The engine uses
-    the same shape rule directly on tensors, without exporting numerical data.
+    This is an explicit host-array conversion helper. The engine uses the same
+    shape rule directly on tensors, without exporting numerical data.
 
     Parameters
     ----------

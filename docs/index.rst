@@ -1,54 +1,25 @@
 Toydiff
 *******
 
-Tensors
--------
+Toydiff is a small library for exploring derivatives and neural networks.
+Start with a calculation, then follow how its gradient is found.
 
-.. automodule:: toydiff.core
-   :members: Tensor
+.. toctree::
+   :maxdepth: 2
 
-Operations and derivatives
---------------------------
+   usage
+   design
+   api/tensors
+   api/operations
+   api/activations
+   api/layers
+   api/optimizers
+   api/initializers
+   api/backends
+   api/dtypes
+   api/random
+   api/utilities
+   api/engine
 
-.. automodule:: toydiff.ops
-   :members:
-
-Neural networks
----------------
-
-.. automodule:: toydiff.nn.functional
-   :members:
-
-.. automodule:: toydiff.nn.blocks
-   :members: Module, Linear
-
-.. automodule:: toydiff.nn.init
-   :members:
-
-.. automodule:: toydiff.nn.optim
-   :members: Optimizer, SGD
-
-Backend contracts
------------------
-
-.. automodule:: toydiff.backends
-   :members: Backend, get_backend, register_backend, use_backend
-
-Engine internals
-----------------
-
-These helpers explain how the engine uses shape metadata before it calls
-numerical kernels. They are implementation details rather than stable public
-APIs.
-
-.. autofunction:: toydiff.ops._axes
-
-.. autofunction:: toydiff.ops._inputs
-
-.. autofunction:: toydiff.ops._broadcast_shape
-
-.. autofunction:: toydiff.ops._sum_to_shape
-
-.. autofunction:: toydiff.ops._restore
-
-.. autofunction:: toydiff.execution.execute
+* :ref:`genindex`
+* :ref:`modindex`

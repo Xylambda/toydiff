@@ -1,4 +1,4 @@
-"""Optimizers with independent state for each registered parameter."""
+"""Update model parameters using their gradients."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ class Optimizer:
     model : Module
         Module whose registered parameters are updated.
     lr : float
-        Nonnegative learning rate.
+        Learning rate, at least zero.
     """
 
     def __init__(self, model: Module, lr: float) -> None:
@@ -28,7 +28,7 @@ class Optimizer:
         model : Module
             Module whose registered parameters are updated.
         lr : float
-            Nonnegative learning rate.
+            Learning rate, at least zero.
         """
 
         if not lr >= 0:
@@ -45,6 +45,11 @@ class Optimizer:
         NotImplementedError
             Always for this base implementation; subclasses provide the
             operation.
+
+        Notes
+        -----
+        Check every gradient before updating any parameter or momentum. If a
+        parameter was resized, create a new optimizer.
         """
         raise NotImplementedError("Subclasses must implement step")
 
@@ -54,14 +59,14 @@ class Optimizer:
         Parameters
         ----------
         criterion : str, optional
-            Gradient reset mode: "none" removes storage; "zero" fills it with
+            Use "none" to remove the gradient or "zero" to replace it with
             zeros.
 
         Returns
         -------
         None
-            Clears gradient state in place according to criterion; no
-            tensor or model is returned.
+            Clears gradient state in place according to criterion; no tensor or
+            model is returned.
         """
         self.model.zero_grad(criterion)
 
@@ -74,9 +79,9 @@ class SGD(Optimizer):
     model : Module
         Model whose registered parameters should be updated.
     lr : float, optional
-        Nonnegative learning rate.
+        Learning rate, at least zero.
     beta : float or None, optional
-        Nonnegative momentum coefficient; None and zero disable momentum.
+        Momentum strength; None or zero turns it off.
 
     Notes
     -----
@@ -102,9 +107,9 @@ class SGD(Optimizer):
         model : Module
             Module whose registered parameters are updated.
         lr : float, optional
-            Nonnegative learning rate.
+            Learning rate, at least zero.
         beta : float or None, optional
-            Nonnegative momentum coefficient; None and zero disable momentum.
+            Momentum strength; None or zero turns it off.
         """
         super().__init__(model, lr)
 
@@ -120,8 +125,8 @@ class SGD(Optimizer):
         Returns
         -------
         None
-            Updates registered parameters that have gradients, and updates
-            any optimizer state in place.
+            Updates registered parameters that have gradients, and updates any
+            optimizer state in place.
 
         Raises
         ------
@@ -134,18 +139,17 @@ class SGD(Optimizer):
 
         Notes
         -----
-        Shapes, backend ownership, momentum dimensions, and writable state are
-        checked for every parameter before any parameter or optimizer state is
-        updated. Resizing a parameter with existing momentum requires a fresh
-        optimizer; old momentum is never broadcast into the new shape.
+        Check every gradient before updating any parameter or momentum. If a
+        parameter was resized, create a new optimizer.
         """
 
-        for parameter in self.model.parameters():
-            gradient = parameter.gradient
+        updates: list[tuple[Tensor, Tensor]] = [
+            (parameter, parameter.gradient)
+            for parameter in self.model.parameters()
+            if parameter.gradient is not None
+        ]
 
-            if gradient is None:
-                continue
-
+        for parameter, gradient in updates:
             if gradient.shape != parameter.shape:
                 raise GradientShapeError(
                     "Gradient shape does not match parameter"
@@ -162,15 +166,10 @@ class SGD(Optimizer):
                     "Momentum shape changed; create a new optimizer"
                 )
 
-        for parameter in self.model.parameters():
-            if parameter.gradient is None:
-                continue
-
-            gradient: Tensor = parameter.gradient
-
+        for parameter, gradient in updates:
             direction: Tensor = gradient
 
-            if self.beta is not None and self.beta != 0:
+            if self.beta:
                 previous = self._momentum.get(parameter)
                 direction = (
                     gradient.detach()

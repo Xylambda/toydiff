@@ -1,4 +1,4 @@
-"""Backend-independent tensors and first-order reverse differentiation."""
+"""Tensors, calculation history, and backward."""
 
 from __future__ import annotations
 
@@ -19,51 +19,46 @@ from toydiff.utils import topological_sort
 
 
 class Tensor:
-    r"""Owned numerical values with an optional first-order gradient graph.
+    r"""Store numbers and optionally track their gradients.
 
     Parameters
     ----------
     value : array_like or Tensor
-        Values copied into independent backend-owned storage.
+        Values to copy.
     dtype : dtype or str, optional
-        Preserve array precision; Python inputs default to float32.
+        Arrays keep their dtype. Python values default to float32.
     is_leaf : bool, optional
-        Whether this tensor is a graph input.
+        Whether the tensor was created directly.
     track_gradient : bool, optional
-        Request derivatives; only floating-point tensors may track gradients.
+        Whether to calculate gradients; requires floating-point values.
     parents : list of Tensor, optional
-        Graph inputs, normally assigned by operation dispatch.
+        Input tensors, set automatically for calculated results.
     op_name : str, optional
-        Label for a non-leaf computation.
+        Operation name for a calculated result.
     backend : str or Backend, optional
-        Storage implementation. Existing Tensor values retain their adapter
-        when omitted; host values use the active factory default.
+        Where to store values. Tensor inputs keep their backend by default;
+        other inputs use the current choice.
 
     Attributes
     ----------
     gradient : Tensor or None
-        Accumulated output sensitivity for this tensor, with matching shape,
-        dtype, and backend. None means no gradient is currently stored.
+        Stored gradient with this tensor's shape, dtype, and backend.
     backward_called : bool
-        Whether this result has been consumed by a backward pass. Public
-        assignment methods reject later writes to a consumed result.
+        True once backward has used this calculated result; later edits fail.
 
     Notes
     -----
-    Given output sensitivities G, backward computes
+    A tensor created directly is a leaf. Calculations save their history so
+    backward can pass gradients to those leaves. For weighted outputs y:
 
     .. math::
 
         L = \sum_i G_i y_i,\qquad \nabla_x L = J_f(x)^\mathsf{T}G.
 
-    Here f maps input values x to outputs y. Its Jacobian J collects the
-    derivative of each output with respect to each input. Backward applies
-    these derivatives to G without constructing the full Jacobian matrix.
-
-    Leaf gradients accumulate across calls. Intermediate gradients are fresh
-    for each call. Backend-owned copies detect invalidating mutations.
-    ``numpy()`` and ``value`` retain the legacy writable CPU NumPy interface;
-    numerical engine code never uses this interoperability interface.
+    G gives each output's weight. J contains the derivatives of y with respect
+    to x. Backward applies these derivatives without building J. Leaf gradients
+    add up across calls. Saved copies detect edits to values needed by a
+    pending backward call.
 
     Examples
     --------
@@ -107,26 +102,24 @@ class Tensor:
         *,
         backend: str | Backend | None = None,
     ) -> None:
-        """Normalize metadata and create independent native storage.
+        """Normalize metadata and create independent array storage.
 
         Parameters
         ----------
         value : Tensor or array_like
-            Tensor, array-like, or scalar values accepted by the owning
-            backend.
+            Tensor, array, or number to copy.
         dtype : DType or str or dtype, optional
-            Portable dtype name or supported library dtype; see DType.
+            Number type, such as "float32".
         is_leaf : bool, optional
-            Whether this tensor is a graph input rather than an operation
-            result.
+            Whether the tensor was created directly.
         track_gradient : bool, optional
-            Whether the floating-point leaf should accumulate gradients.
+            Whether to calculate gradients for this tensor.
         parents : list[Tensor] or None, optional
-            Input nodes of the computation; None for an independent leaf.
+            Input tensors, or None for a tensor created directly.
         op_name : str or None, optional
-            Operation label for a non-leaf tensor, or None for a leaf.
+            Operation name, or None for a tensor created directly.
         backend : str or Backend or None, optional
-            Adapter or registered name. Tensor inputs retain their owner when
+            Backend or registered name. Tensor inputs retain their owner when
             omitted; host inputs use the active factory default.
         """
         if op_name is not None and is_leaf:
@@ -154,25 +147,23 @@ class Tensor:
         parents: list[Tensor] | None,
         op_name: str | None,
     ) -> None:
-        """Initialize graph state independently of native buffer types.
+        """Set the tensor's tracking and gradient state.
 
         Parameters
         ----------
         is_leaf : bool
-            Whether this tensor is a graph input rather than an operation
-            result.
+            Whether the tensor was created directly.
         tracking : bool
-            Whether this floating-point tensor participates in differentiation.
+            Whether to calculate gradients for this tensor.
         parents : list[Tensor] or None
-            Input nodes of the computation; None for an independent leaf.
+            Input tensors, or None for a tensor created directly.
         op_name : str or None
-            Operation label for a non-leaf tensor, or None for a leaf.
+            Operation name, or None for a tensor created directly.
 
         Returns
         -------
         None
-            Initializes leaf status, graph links, gradient storage, and
-            backward state on this tensor.
+            Set tracking, parents, gradient, and backward state.
         """
         self.is_leaf = is_leaf
         self.track_gradient = tracking
@@ -192,35 +183,31 @@ class Tensor:
         parents: list[Tensor] | None = None,
         op_name: str | None = None,
     ) -> Tensor:
-        """Wrap an owned kernel result without a redundant numerical copy.
+        """Wrap an existing backend array without copying it.
 
         Parameters
         ----------
         data : object
-            Opaque native buffer owned by the selected backend.
+            Array stored by this backend.
         backend : Backend
-            Adapter owning the values; implicit transfers are rejected.
+            Backend storing these values.
         tracking : bool, optional
-            Whether this floating-point tensor participates in differentiation.
+            Whether to calculate gradients for this tensor.
         parents : list[Tensor] or None, optional
-            Input nodes of the computation; None for an independent leaf.
+            Input tensors, or None for a tensor created directly.
         op_name : str or None, optional
-            Operation label for a non-leaf tensor, or None for a leaf.
+            Operation name, or None for a tensor created directly.
 
         Returns
         -------
         Tensor
-            Tensor wrapping the owned kernel buffer without a redundant
-            numerical copy. Graph metadata is initialized from the supplied
-            arguments.
+            Tensor using the supplied backend array, without another copy.
 
         Notes
         -----
-        This is an internal ownership boundary: data must already belong to
-        backend and be safe for this tensor to own. A kernel must return
-        independent writable storage when the public operation promises a copy.
-        The method initializes graph metadata but does not choose a gradient
-        rule.
+        The caller supplies an array that this tensor may safely use directly.
+        This method sets up tensor state; the operation chooses the gradient
+        rule separately.
         """
         result = cls.__new__(cls)
         result.backend = backend
@@ -252,8 +239,8 @@ class Tensor:
         Returns
         -------
         None
-            Updates the tensor's gradient-tracking flag after validating
-            its dtype.
+            Updates the tensor's gradient-tracking flag after validating its
+            dtype.
 
         Raises
         ------
@@ -283,13 +270,12 @@ class Tensor:
 
     @property
     def dtype(self) -> DType:
-        """Read portable dtype metadata from the actual native buffer.
+        """Read dtype metadata from the actual backend array.
 
         Returns
         -------
         DType
-            Current portable dtype read from the native storage, rather
-            than a cached construction-time value.
+            Dtype read from the stored array.
         """
         return self.backend.dtype(self._data)
 
@@ -300,7 +286,7 @@ class Tensor:
         Returns
         -------
         tuple of int
-            Current dimensions of the native buffer. A scalar has shape ().
+            Array shape; () for a scalar.
         """
         return self.backend.shape(self._data)
 
@@ -311,7 +297,7 @@ class Tensor:
         Returns
         -------
         int
-            Number of axes; zero for a scalar.
+            Number of dimensions; zero for a scalar.
         """
         return len(self.shape)
 
@@ -322,8 +308,7 @@ class Tensor:
         Returns
         -------
         int
-            Product of the dimensions; one for a scalar and zero for any
-            empty dimension.
+            Number of elements; one for a scalar.
         """
         return math.prod(self.shape)
 
@@ -334,8 +319,8 @@ class Tensor:
         Returns
         -------
         numpy.ndarray
-            Writable CPU view sharing this tensor's storage. Prefer assign
-            for portable updates.
+            Writable CPU view sharing this tensor's storage. Prefer assign for
+            portable updates.
         """
         return self.numpy()
 
@@ -346,14 +331,13 @@ class Tensor:
         Parameters
         ----------
         values : Tensor or array_like
-            Tensor, array-like, or scalar values accepted by the owning
-            backend.
+            Tensor, array, or number to copy.
 
         Returns
         -------
         None
-            Replaces tensor storage with a copied buffer and updates its
-            actual shape and dtype metadata.
+            Replaces tensor storage with a copied buffer and updates its actual
+            shape and dtype metadata.
 
         Raises
         ------
@@ -387,8 +371,8 @@ class Tensor:
         Returns
         -------
         numpy.ndarray
-            Writable CPU view sharing this tensor's storage. In-place edits
-            may invalidate a saved backward computation.
+            Writable CPU view sharing this tensor's storage. In-place edits may
+            invalidate a saved backward computation.
         """
         return self.backend.to_numpy(self._data)
 
@@ -404,29 +388,26 @@ class Tensor:
         return self.backend.to_list(self._data)
 
     def to_backend(self, backend: str | Backend | None) -> Tensor:
-        """Explicitly copy values to an independent leaf on another backend.
+        """Explicitly copy values to an new tensor on another backend.
 
         This host transfer deliberately stops the previous gradient graph.
 
         Parameters
         ----------
         backend : str or Backend or None
-            Adapter or registered name; None uses the current factory default.
+            Backend name or object; None uses the current choice.
 
         Returns
         -------
         Tensor
-            Independent leaf on the target backend, preserving shape,
-            dtype, and gradient-tracking setting. Previous graph
-            connections are discarded.
+            Separate copy on the target backend, with no earlier gradient
+            history.
 
         Notes
         -----
-        Values cross the host as Python scalars or lists. This is an explicit
-        copy, including when source and target adapters are the same. Empty
-        shapes are restored from metadata because nested empty lists cannot
-        encode every zero-length dimension. Differentiation starts at the new
-        leaf and never crosses back into the old graph.
+        Copy through Python values, keeping shape, dtype, and tracking choice.
+        The copy starts a new calculation history. Gradients cannot pass back
+        to the original tensor.
 
         Examples
         --------
@@ -449,14 +430,12 @@ class Tensor:
         Returns
         -------
         Tensor
-            Independent untracked leaf on the same backend. Unlike a view,
-            its writable storage is separate from the source.
+            Separate copy with no gradient history.
 
         Notes
         -----
-        Both the gradient connection and storage sharing are removed. A later
-        edit to the detached tensor does not alter the original tensor. Use
-        copy instead when an independent result should remain differentiable.
+        The copy has separate storage and no link to earlier calculations. Use
+        copy when gradients should still reach the original tensor.
 
         Examples
         --------
@@ -474,14 +453,13 @@ class Tensor:
         Parameters
         ----------
         dtype : DType or str or dtype
-            Portable dtype name or supported library dtype; see DType.
+            Number type, such as "float32".
 
         Returns
         -------
         Tensor
-            Untracked tensor in the requested dtype. An already untracked
-            matching-dtype tensor is returned unchanged and may therefore
-            alias the input.
+            Tensor of the requested dtype, without tracking; storage may be
+            shared.
         """
         dtype = as_dtype(dtype)
 
@@ -497,14 +475,12 @@ class Tensor:
         Parameters
         ----------
         values : Tensor or array_like
-            Tensor, array-like, or scalar values accepted by the owning
-            backend.
+            Tensor, array, or number to copy.
 
         Returns
         -------
         Tensor
-            This tensor, after copying compatible values into its existing
-            storage without changing shape or dtype.
+            This tensor, after updating its values.
 
         Raises
         ------
@@ -518,12 +494,9 @@ class Tensor:
 
         Notes
         -----
-        Assignment preserves parameter identity and native storage, which lets
-        optimizers retain state keyed by the parameter object. Shapes must
-        match
-        exactly. Floating-point values cannot be assigned to integer storage;
-        other accepted conversions use the destination dtype. Mutation checks
-        still apply to values saved for a pending backward pass.
+        The shape must match. Values are converted to this tensor's dtype;
+        floating-point values cannot be written into integer storage. Keeping
+        the same tensor and storage lets an optimizer retain its state.
 
         Examples
         --------
@@ -546,7 +519,7 @@ class Tensor:
         return self
 
     def _check_writable(self) -> None:
-        """Protect results already consumed by a backward pass.
+        """Check that this tensor can still be edited.
 
         Returns
         -------
@@ -565,18 +538,17 @@ class Tensor:
             )
 
     def _accumulate_gradient(self, gradient: Tensor) -> None:
-        """Add a correctly shaped contribution in the receiving input dtype.
+        """Add a gradient contribution to this tensor.
 
         Parameters
         ----------
         gradient : Tensor
-            Incoming output sensitivity on the same backend.
+            Gradient arriving from the result.
 
         Returns
         -------
         None
-            Adds the contribution to this tensor's gradient in its storage
-            dtype, creating independent gradient storage when necessary.
+            Add to this tensor's gradient in its dtype.
 
         Raises
         ------
@@ -608,14 +580,13 @@ class Tensor:
         Parameters
         ----------
         criterion : str, optional
-            Gradient reset mode: "none" removes storage; "zero" fills it with
+            Use "none" to remove the gradient or "zero" to replace it with
             zeros.
 
         Returns
         -------
         None
-            Clears gradient state in place according to criterion; no
-            tensor or model is returned.
+            Clear or replace the stored gradient.
 
         Raises
         ------
@@ -626,9 +597,8 @@ class Tensor:
 
         Notes
         -----
-        The "none" mode releases the current gradient reference; the next
-        backward call allocates an accumulator. The "zero" mode installs an
-        explicit zero tensor with the parameter's shape, dtype, and backend.
+        "none" removes the gradient. "zero" replaces it with a zero tensor of
+        the same shape, dtype, and backend.
 
         Examples
         --------
@@ -657,36 +627,29 @@ class Tensor:
         Parameters
         ----------
         gradient : object, optional
-            Output sensitivity with the result shape; None uses ones.
+            Output gradient with the result shape; None uses ones.
 
         Returns
         -------
         None
-            Populates gradients on reachable tracked tensors. Leaf
-            gradients accumulate; intermediate gradients are reset for this
-            backward call.
+            Fill gradients; add new contributions to leaf gradients.
 
         Raises
         ------
         NullBackwardFunctionError
             If this tensor is untracked or a required backward rule is absent.
         GradientShapeError
-            If the supplied sensitivity does not match the output shape.
+            If the supplied gradient does not match the output shape.
         InplaceModificationError
             If saved forward values were changed before backward evaluation.
 
         Notes
         -----
-        Without an explicit gradient, every output element receives sensitivity
-        one; for a nonscalar result this differentiates the sum of its
-        elements.
-        An explicit sensitivity must match the complete output shape: it is not
-        broadcast. Repeated calls add to leaf gradients, so zero_grad is needed
-        when independent training steps should not accumulate.
+        Without a gradient argument, differentiate the sum of all result
+        values. A supplied gradient must have exactly the result's shape.
 
-        Every reachable tracked node validates its snapshots before gradients
-        are reset or accumulated. A stale forward value therefore raises before
-        a successful branch can partly update the leaves.
+        Leaf gradients add up across calls. Call zero_grad for a fresh training
+        step. All saved values are checked before any gradients change.
 
         Examples
         --------
@@ -720,36 +683,30 @@ class Tensor:
             self._accumulate_gradient(gradient)
             return
 
-        ordered: list[Tensor] = topological_sort(self)
+        nodes: list[Tensor] = [
+            tensor
+            for tensor in topological_sort(self)
+            if not tensor.is_leaf and tensor.track_gradient
+        ]
 
-        for tensor in ordered:
-            if not tensor.is_leaf and tensor.track_gradient:
-                if tensor.backward_fn is None:
-                    raise NullBackwardFunctionError(
-                        "The tensor has no backward function"
-                    )
-                tensor.backward_fn.validate(tensor)
-
-        for tensor in ordered:
-            if not tensor.is_leaf:
-                tensor.gradient = None
-
-        self.gradient = gradient._cast(self.dtype).detach()
-
-        for tensor in reversed(ordered):
-            if tensor.is_leaf or not tensor.track_gradient:
-                continue
-
+        for tensor in nodes:
             if tensor.backward_fn is None:
                 raise NullBackwardFunctionError(
                     "The tensor has no backward function"
                 )
+            tensor.backward_fn.validate(tensor)
 
+        for tensor in nodes:
+            tensor.gradient = None
+
+        self.gradient = gradient._cast(self.dtype).detach()
+
+        for tensor in reversed(nodes):
             tensor.backward_fn(tensor.gradient, tensor)
             tensor.backward_called = True
 
     def _assignment_value(self, value: Any) -> Tensor:
-        """Normalize assignment values before potentially lossy casting.
+        """Prepare values for assignment without truncating floats.
 
         Parameters
         ----------
@@ -759,7 +716,8 @@ class Tensor:
         Returns
         -------
         Tensor
-            Normalized source; integer Python containers retain integer kind.
+            Values ready to assign; integer Python containers keep integer
+            kind.
 
         Raises
         ------
@@ -777,7 +735,7 @@ class Tensor:
         return result
 
     def _index_key(self, key: Any) -> Any:
-        """Unwrap same-backend tensor indices without exporting their values.
+        """Replace Tensor indices with their backend arrays.
 
         Parameters
         ----------
@@ -787,7 +745,7 @@ class Tensor:
         Returns
         -------
         object
-            Native index with Tensor entries replaced by their owned buffers.
+            Index with Tensor entries replaced by their backend arrays.
 
         Raises
         ------
@@ -826,8 +784,8 @@ class Tensor:
 
         Notes
         -----
-        This explicit control-flow decision exports one value to the host;
-        it is not differentiable. Use elementwise operations for tensor masks.
+        This explicit control-flow decision exports one value to the host; it
+        is not differentiable. Use elementwise operations for tensor masks.
         """
         if self.size != 1:
             raise ValueError("The truth value of this tensor is ambiguous")
@@ -845,9 +803,7 @@ class Tensor:
         Returns
         -------
         iterator
-            Iterator over the first dimension through the legacy NumPy
-            view. Values yielded are NumPy objects, not graph-connected
-            Toydiff tensors.
+            Iterator over the first dimension through a NumPy view.
         """
         return iter(self.numpy())
 
@@ -870,14 +826,12 @@ class Tensor:
         Parameters
         ----------
         key : object
-            Index, slice, or tuple of indices supported by the owning backend.
+            Index, slice, or tuple accepted by the backend.
 
         Returns
         -------
         Tensor
-            Selected values in independent storage. Backward adds
-            contributions when the same input position is selected
-            repeatedly.
+            Selected values, still connected to the input for gradients.
         """
         return apply("slice", self, key=self._index_key(key))
 
@@ -887,10 +841,9 @@ class Tensor:
         Parameters
         ----------
         key : object
-            Index, slice, or tuple of indices supported by the owning backend.
+            Index, slice, or tuple accepted by the backend.
         value : Tensor or array_like
-            Tensor, array-like, or scalar values accepted by the owning
-            backend.
+            Tensor, array, or number to copy.
 
         Returns
         -------
@@ -915,8 +868,7 @@ class Tensor:
         Returns
         -------
         str
-            Shape, dtype, backend name, and gradient metadata; numerical
-            values are not exported.
+            Shape, dtype, backend, and tracking status.
         """
         detail: str = (
             f"Backward={self.op_name}"
@@ -936,8 +888,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Boolean elementwise comparison with the broadcast operand
-            shape. Comparison results never track gradients.
+            Operation result.
         """
         return apply("greater", self, other)
 
@@ -952,8 +903,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Boolean elementwise comparison with the broadcast operand
-            shape. Comparison results never track gradients.
+            Operation result.
         """
         return apply("greater_equal", self, other)
 
@@ -968,8 +918,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Boolean elementwise comparison with the broadcast operand
-            shape. Comparison results never track gradients.
+            Operation result.
         """
         return apply("less", self, other)
 
@@ -984,8 +933,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Boolean elementwise comparison with the broadcast operand
-            shape. Comparison results never track gradients.
+            Operation result.
         """
         return apply("less_equal", self, other)
 
@@ -995,7 +943,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Negated values with the input shape and dtype.
+            Operation result.
 
         See Also
         --------
@@ -1014,8 +962,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Elementwise sum with the broadcast shape and promoted operand
-            dtype.
+            Operation result.
 
         See Also
         --------
@@ -1034,8 +981,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Elementwise sum with the broadcast shape and promoted operand
-            dtype.
+            Operation result.
 
         See Also
         --------
@@ -1054,8 +1000,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Elementwise difference with the broadcast shape and promoted
-            dtype.
+            Operation result.
 
         See Also
         --------
@@ -1074,8 +1019,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Elementwise difference with the broadcast shape and promoted
-            dtype.
+            Operation result.
 
         See Also
         --------
@@ -1094,8 +1038,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Elementwise product with the broadcast shape and promoted
-            dtype.
+            Operation result.
 
         See Also
         --------
@@ -1114,8 +1057,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Elementwise product with the broadcast shape and promoted
-            dtype.
+            Operation result.
 
         See Also
         --------
@@ -1134,8 +1076,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Elementwise quotient with the broadcast shape. Integer inputs
-            produce floating-point results.
+            Operation result.
 
         See Also
         --------
@@ -1154,8 +1095,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Elementwise quotient with the broadcast shape. Integer inputs
-            produce floating-point results.
+            Operation result.
 
         See Also
         --------
@@ -1174,8 +1114,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Elementwise powers with the broadcast shape. Domain errors
-            follow the numerical backend.
+            Operation result.
 
         See Also
         --------
@@ -1194,8 +1133,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Elementwise powers with the broadcast shape. Domain errors
-            follow the numerical backend.
+            Operation result.
 
         See Also
         --------
@@ -1214,8 +1152,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Vector dot product, matrix product, or broadcast batch of
-            matrix products. Two vectors yield a scalar.
+            Operation result.
 
         See Also
         --------
@@ -1234,8 +1171,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Vector dot product, matrix product, or broadcast batch of
-            matrix products. Two vectors yield a scalar.
+            Operation result.
 
         See Also
         --------
@@ -1251,13 +1187,13 @@ class Tensor:
         other : Tensor or array_like
             Other operand; Tensor or compatible scalar or array-like constant.
         **kwargs : object
-            Additional keyword options forwarded to the operation kernel.
+            Extra options passed to the backend function.
 
         Returns
         -------
         Tensor
-            Vector dot product, matrix product, or broadcast batch of
-            matrix products. Two vectors yield a scalar.
+            Vector dot product, matrix product, or broadcast batch of matrix
+            products. Two vectors yield a scalar.
 
         See Also
         --------
@@ -1296,8 +1232,8 @@ class Tensor:
         Returns
         -------
         Tensor
-            Smaller values at each broadcast position, with promoted
-            operand dtype.
+            Smaller values at each broadcast position, with promoted operand
+            dtype.
 
         See Also
         --------
@@ -1316,17 +1252,17 @@ class Tensor:
         Parameters
         ----------
         axis : int or tuple[int, ...] or None, optional
-            Axes to reduce or normalize; None selects all axes.
+            Dimensions to combine; None selects all.
         keepdims : bool, optional
-            Keep reduced axes as dimensions of size one.
+            Keep combined dimensions with length one.
         **kwargs : object
-            Additional keyword options forwarded to the operation kernel.
+            Extra options passed to the backend function.
 
         Returns
         -------
         Tensor
-            Sums with selected dimensions removed or retained as ones.
-            Integer accumulation uses int64, or uint64 for unsigned inputs.
+            Sums with selected dimensions removed or retained as ones. Integer
+            accumulation uses int64, or uint64 for unsigned inputs.
 
         See Also
         --------
@@ -1342,9 +1278,9 @@ class Tensor:
         Parameters
         ----------
         axis : int or tuple[int, ...] or None, optional
-            Axes to reduce or normalize; None selects all axes.
+            Dimensions to combine; None selects all.
         keepdims : bool, optional
-            Keep reduced axes as dimensions of size one.
+            Keep combined dimensions with length one.
 
         Returns
         -------
@@ -1366,9 +1302,9 @@ class Tensor:
         Parameters
         ----------
         axis : int or tuple[int, ...] or None, optional
-            Axes to reduce or normalize; None selects all axes.
+            Dimensions to combine; None selects all.
         keepdims : bool, optional
-            Keep reduced axes as dimensions of size one.
+            Keep combined dimensions with length one.
 
         Returns
         -------
@@ -1390,15 +1326,15 @@ class Tensor:
         Parameters
         ----------
         axis : int or tuple[int, ...] or None, optional
-            Axes to reduce or normalize; None selects all axes.
+            Dimensions to combine; None selects all.
         keepdims : bool, optional
-            Keep reduced axes as dimensions of size one.
+            Keep combined dimensions with length one.
 
         Returns
         -------
         Tensor
-            Smallest value in each reduction group, with selected
-            dimensions removed or retained as ones.
+            Smallest value in each reduction group, with selected dimensions
+            removed or retained as ones.
 
         See Also
         --------
@@ -1417,18 +1353,18 @@ class Tensor:
         Parameters
         ----------
         axis : int or tuple[int, ...] or None, optional
-            Axes to reduce or normalize; None selects all axes.
+            Dimensions to combine; None selects all.
         ddof : int, optional
             Correction subtracted from the sample count in the variance
             divisor.
         keepdims : bool, optional
-            Keep reduced axes as dimensions of size one.
+            Keep combined dimensions with length one.
 
         Returns
         -------
         Tensor
-            Standard deviations with selected dimensions removed or
-            retained as ones. Integer inputs are promoted to float64.
+            Standard deviations with selected dimensions removed or retained as
+            ones. Integer inputs are promoted to float64.
 
         See Also
         --------
@@ -1442,8 +1378,8 @@ class Tensor:
         Returns
         -------
         Tensor
-            Natural logarithms with the input shape. Nonpositive real
-            inputs follow the backend domain conventions.
+            Natural logarithms with the input shape. Nonpositive real inputs
+            follow the backend domain conventions.
 
         See Also
         --------
@@ -1457,8 +1393,8 @@ class Tensor:
         Returns
         -------
         Tensor
-            Elementwise exponential with the input shape; integer inputs
-            are promoted to float64.
+            Elementwise exponential with the input shape; integer inputs are
+            promoted to float64.
 
         See Also
         --------
@@ -1526,8 +1462,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Independent copy that remains connected to the source gradient
-            graph when tracking is enabled.
+            Separate copy that still passes gradients to the original.
         """
         return apply("copy", self)
 
@@ -1538,8 +1473,7 @@ class Tensor:
         Returns
         -------
         Tensor
-            Tensor with all axes reversed, including batch axes; a scalar
-            remains scalar.
+            Tensor with all axes reversed, including batch axes.
 
         See Also
         --------
@@ -1549,7 +1483,7 @@ class Tensor:
 
 
 def _integral_values(value: Any) -> bool:
-    """Recognize integer host literals without guessing array-library types.
+    """Check for integers in Python scalars or nested lists.
 
     Parameters
     ----------
@@ -1569,29 +1503,27 @@ def _integral_values(value: Any) -> bool:
 
 
 def _as_tensor(value: Any, backend: Backend, dtype: Any = None) -> Tensor:
-    """Normalize a constant without importing or exporting an array library.
+    """Keep an existing tensor or create one from values.
 
     Parameters
     ----------
     value : Tensor or array_like
-        Tensor, array-like, or scalar values accepted by the owning backend.
+        Tensor, array, or number to copy.
     backend : Backend
-        Adapter owning the values; implicit transfers are rejected.
+        Backend storing these values.
     dtype : DType or str or dtype, optional
-        Portable dtype name or supported library dtype; see DType.
+        Number type, such as "float32".
 
     Returns
     -------
     Tensor
-        Original tensor when already on the requested backend,
-        otherwise a new leaf constructed from the supplied values.
+        The existing tensor, or a new tensor made from the values.
 
     Notes
     -----
-    Existing tensors keep their identity and dtype; dtype is used only
-    when constructing a constant. This distinction avoids accidentally
-    casting a tracked operand or losing its graph connections. Transfers
-    between backends require an explicit Tensor.to_backend call.
+    Existing tensors keep their identity, dtype, and calculation history. dtype
+    applies only to new constants. Use to_backend for a copy to another
+    backend.
 
     Examples
     --------
@@ -1690,7 +1622,8 @@ __all__ = [
 
 
 class _OperationAdapter:
-    """Compatibility for direct operation inspection, outside normal dispatch.
+    """Compatibility for direct operation inspection, outside ordinary operation
+    calls.
 
     Parameters
     ----------
@@ -1714,21 +1647,20 @@ class _OperationAdapter:
         self.out = None
 
     def __call__(self, *args: Any, **kwargs: Any) -> Tensor:
-        """Delegate execution and all differentiation to central dispatch.
+        """Delegate execution and all differentiation to the shared operation
+        runner.
 
         Parameters
         ----------
         *args : object
-            Positional inputs forwarded to the module or compatibility
-            operation.
+            Inputs passed to forward.
         **kwargs : object
-            Additional keyword options forwarded to the operation kernel.
+            Extra options passed to the backend function.
 
         Returns
         -------
         Tensor
-            Result returned by central operation dispatch; the adapter
-            retains it for later gradient inspection.
+            Operation result.
         """
         self.out = apply(self.name, *self.values, **kwargs)
         return self.out
@@ -1739,8 +1671,7 @@ class _OperationAdapter:
         Returns
         -------
         Tensor or None
-            Current output gradient, possibly None before backward. Forward
-            evaluation must already have produced an output.
+            Result gradient, or None if backward has not filled it.
 
         Raises
         ------
@@ -1758,16 +1689,14 @@ class _OperationAdapter:
         Parameters
         ----------
         value : Tensor or array_like
-            Tensor, array-like, or scalar values accepted by the owning
-            backend.
+            Tensor, array, or number to copy.
         cast : bool, optional
             Allow converting non-Tensor inputs to tensors when True.
 
         Returns
         -------
         Tensor
-            Original tensor, or a new tensor from a constant when casting
-            is enabled.
+            The tensor, or a new one if converting values is allowed.
         """
         if not isinstance(value, Tensor) and not cast:
             raise TypeError("Operations require Tensor inputs")
@@ -1776,13 +1705,13 @@ class _OperationAdapter:
 
 
 class Add(_OperationAdapter):
-    """Legacy adapter; the mathematical rule lives in add."""
+    """Legacy backend; the mathematical rule lives in add."""
 
     name = "add"
 
 
 class Sin(_OperationAdapter):
-    """Legacy adapter; the mathematical rule lives in sin."""
+    """Legacy backend; the mathematical rule lives in sin."""
 
     name = "sin"
 
@@ -1801,7 +1730,7 @@ class OperationRunner:
     def __init__(
         self, operation: type[_OperationAdapter], *values: Any
     ) -> None:
-        """Create the requested compatibility adapter.
+        """Create the requested compatibility backend.
 
         Parameters
         ----------
@@ -1813,20 +1742,18 @@ class OperationRunner:
         self.operation = operation(*values)
 
     def run(self, *args: Any, **kwargs: Any) -> Tensor:
-        """Evaluate the adapter without an additional gradient node.
+        """Evaluate the backend without an additional gradient node.
 
         Parameters
         ----------
         *args : object
-            Positional inputs forwarded to the module or compatibility
-            operation.
+            Inputs passed to forward.
         **kwargs : object
-            Additional keyword options forwarded to the operation kernel.
+            Extra options passed to the backend function.
 
         Returns
         -------
         Tensor
-            Compatibility operation result, using the same dispatch and
-            gradient rule as ordinary tensor operations.
+            Result from the operation.
         """
         return self.operation(*args, **kwargs)

@@ -1,4 +1,4 @@
-"""Minimal Sphinx configuration for NumPy-style API and rendered mathematics."""
+"""Sphinx settings for the guide, API, and equations."""
 
 project = "Toydiff"
 extensions = [
@@ -7,3 +7,6 @@ extensions = [
     "sphinx.ext.mathjax",
 ]
 napoleon_google_docstring = False
+
+exclude_patterns = ["_build"]
+autodoc_member_order = "bysource"

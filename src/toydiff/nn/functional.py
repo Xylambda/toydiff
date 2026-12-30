@@ -1,4 +1,4 @@
-"""Backend-independent differentiable activations and losses."""
+"""Activations and loss functions."""
 
 from __future__ import annotations
 
@@ -29,8 +29,8 @@ def relu(tensor: Tensor) -> Tensor:
     Returns
     -------
     Tensor
-        Input-shaped activations with negative values replaced by zero.
-        The derivative at zero is defined as zero.
+        Input-shaped activations with negative values replaced by zero. The
+        derivative at zero is defined as zero.
 
     Notes
     -----
@@ -59,8 +59,8 @@ def sigmoid(tensor: Tensor) -> Tensor:
     Returns
     -------
     Tensor
-        Probabilities between zero and one with the input shape. Finite
-        extreme inputs use a stable evaluation.
+        Probabilities between zero and one with the input shape. Finite extreme
+        inputs use a stable evaluation.
     """
     return tensor.sigmoid()
 
@@ -77,31 +77,31 @@ def softmax(
     tensor : Tensor
         Input scores.
     axis : int or tuple of int, optional
-        Normalization axes; all axes by default.
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Retained for compatibility; probabilities always match input shape.
+        Keep combined dimensions with length one.
 
     Returns
     -------
     Tensor
-        Input-shaped probabilities summing to one over each selected
-        normalization group for finite scores.
+        Input-shaped probabilities summing to one over each selected group for
+        finite scores.
 
     Notes
     -----
-    For the largest score m in each normalization group:
+    For the largest score m in each group:
 
     .. math::
 
         p_i=\frac{e^{x_i-m}}{\sum_j e^{x_j-m}},\qquad
         \bar x_i=p_i\left(G_i-\sum_j G_jp_j\right).
 
-    Subtracting m prevents overflow without changing probabilities. Native
-    and composed executions share this derivative and shape convention.
+    Subtracting m prevents overflow without changing probabilities. Native and
+    composed executions share this derivative and shape convention.
 
-    Empty inputs preserve their shape and have empty gradients. Float16
-    inputs use float32 intermediates and return float16 probabilities or
-    log probabilities.
+    Empty inputs preserve their shape and have empty gradients. Float16 inputs
+    use float32 intermediates and return float16 probabilities or log
+    probabilities.
 
     Examples
     --------
@@ -123,15 +123,15 @@ def log_softmax(
     tensor : Tensor
         Input scores or activation values.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Retained for compatibility; the output always matches the input shape.
+        Keep combined dimensions with length one.
 
     Returns
     -------
     Tensor
-        Input-shaped log probabilities evaluated from shifted scores;
-        keepdims does not change the result shape.
+        Input-shaped log probabilities evaluated from shifted scores; keepdims
+        does not change the result shape.
 
     Notes
     -----
@@ -142,9 +142,9 @@ def log_softmax(
 
     The expression does not take the logarithm of underflowed probabilities.
 
-    Empty inputs preserve their shape and have empty gradients. Float16
-    inputs use float32 intermediates and return float16 probabilities or
-    log probabilities.
+    Empty inputs preserve their shape and have empty gradients. Float16 inputs
+    use float32 intermediates and return float16 probabilities or log
+    probabilities.
 
     Examples
     --------
@@ -167,21 +167,21 @@ def softmin(
     tensor : Tensor
         Input scores or activation values.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Retained for compatibility; the output always matches the input shape.
+        Keep combined dimensions with length one.
 
     Returns
     -------
     Tensor
-        Input-shaped probabilities obtained by applying softmax to
-        negative scores; smaller scores receive larger probabilities.
+        Input-shaped probabilities obtained by applying softmax to negative
+        scores; smaller scores receive larger probabilities.
 
     Notes
     -----
-    Empty inputs preserve their shape and have empty gradients. Float16
-    inputs use float32 intermediates and return float16 probabilities or
-    log probabilities.
+    Empty inputs preserve their shape and have empty gradients. Float16 inputs
+    use float32 intermediates and return float16 probabilities or log
+    probabilities.
 
     Examples
     --------
@@ -202,8 +202,8 @@ def tanh(tensor: Tensor) -> Tensor:
     Returns
     -------
     Tensor
-        Input-shaped hyperbolic tangents in [-1, 1], using the stable
-        native kernel.
+        Input-shaped hyperbolic tangents in [-1, 1], using the stable backend
+        function.
 
     Notes
     -----
@@ -234,15 +234,15 @@ def _reduce_loss(
     reduction : str
         Loss aggregation: "mean" averages selected values; "sum" adds them.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Keep reduced axes as dimensions of size one.
+        Keep combined dimensions with length one.
 
     Returns
     -------
     Tensor
-        Mean or sum of the loss over the selected axes, retaining
-        reduced dimensions when keepdims is true.
+        Mean or sum of the loss over the selected axes, retaining reduced
+        dimensions when keepdims is true.
 
     Raises
     ------
@@ -274,17 +274,17 @@ def mse_loss(
     target : Tensor
         Target values with the prediction shape.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Keep reduced axes as dimensions of size one.
+        Keep combined dimensions with length one.
     reduction : str, optional
         Loss aggregation: "mean" averages selected values; "sum" adds them.
 
     Returns
     -------
     Tensor
-        Mean or sum of squared errors with the selected dimensions
-        reduced. reduction="mean" averages selected scalar errors.
+        Mean or sum of squared errors with the selected dimensions reduced.
+        reduction="mean" averages selected scalar errors.
 
     Raises
     ------
@@ -325,17 +325,17 @@ def mae_loss(
     target : Tensor
         Target values with the prediction shape.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Keep reduced axes as dimensions of size one.
+        Keep combined dimensions with length one.
     reduction : str, optional
         Loss aggregation: "mean" averages selected values; "sum" adds them.
 
     Returns
     -------
     Tensor
-        Mean or sum of absolute errors with the selected dimensions
-        reduced; zero errors have zero local derivative.
+        Mean or sum of absolute errors with the selected dimensions reduced;
+        zero errors have zero local derivative.
 
     Raises
     ------
@@ -349,8 +349,8 @@ def mae_loss(
         L_i=|o_i-t_i|,\qquad
         \frac{\partial L_i}{\partial o_i}=\operatorname{sign}(o_i-t_i).
 
-    The target derivative has the opposite sign. Mean reduction also divides
-    by the selected sample count.
+    The target derivative has the opposite sign. Mean reduction also divides by
+    the selected sample count.
 
     Examples
     --------
@@ -383,9 +383,8 @@ def cross_entropy_loss(
     Returns
     -------
     Tensor
-        Mean or sum of per-example cross entropy after summing the
-        class axis. With keepdims=False and no remaining dimensions,
-        the result is scalar.
+        Mean or sum of per-example cross entropy after summing the class axis.
+        With keepdims=False and no remaining dimensions, the result is scalar.
 
     Raises
     ------

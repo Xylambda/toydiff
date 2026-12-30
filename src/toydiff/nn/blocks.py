@@ -1,4 +1,4 @@
-"""Composable neural network modules and linear layers."""
+"""Models and linear layers."""
 
 from __future__ import annotations
 
@@ -15,9 +15,8 @@ class Module:
     """Base class for layers with registered parameters and child modules."""
 
     def __init__(self) -> None:
-        """Initialize an ordered parameter registry and training flag."""
+        """Create the parameter registry."""
         self._parameters: OrderedDict[str, Tensor | None] = OrderedDict()
-        self._training: bool = True
 
     def __call__(self, *args: Any, **kwargs: Any) -> Tensor:
         """Compute the module's forward result.
@@ -25,10 +24,9 @@ class Module:
         Parameters
         ----------
         *args : object
-            Positional inputs forwarded to the module or compatibility
-            operation.
+            Inputs passed to forward.
         **kwargs : object
-            Additional keyword options forwarded to the operation kernel.
+            Extra options passed to the backend function.
 
         Returns
         -------
@@ -51,8 +49,8 @@ class Module:
         Returns
         -------
         None
-            Adds or replaces the local named parameter entry without
-            copying its tensor.
+            Adds or replaces the local named parameter entry without copying
+            its tensor.
         """
 
         if "_parameters" not in self.__dict__:
@@ -76,10 +74,9 @@ class Module:
         Parameters
         ----------
         *args : object
-            Positional inputs forwarded to the module or compatibility
-            operation.
+            Inputs passed to forward.
         **kwargs : object
-            Additional keyword options forwarded to the operation kernel.
+            Extra options passed to the backend function.
 
         Raises
         ------
@@ -129,11 +126,9 @@ class Module:
 
         Notes
         -----
-        The two identity sets serve different purposes: one prevents revisiting
-        modules, and the other prevents yielding a shared tensor twice. This
-        supports shared layers or parameters without duplicate optimizer
-        updates. Child paths are derived during traversal; registries are not
-        rewritten to contain their descendants.
+        Track visited modules to avoid loops, and visited tensors to avoid
+        returning a shared parameter twice. Add child names while walking; do
+        not copy them into the parent's registry.
         """
 
         if id(self) in seen_modules:
@@ -169,14 +164,14 @@ class Module:
         Parameters
         ----------
         criterion : str, optional
-            Gradient reset mode: "none" removes storage; "zero" fills it with
+            Use "none" to remove the gradient or "zero" to replace it with
             zeros.
 
         Returns
         -------
         None
-            Clears gradient state in place according to criterion; no
-            tensor or model is returned.
+            Clears gradient state in place according to criterion; no tensor or
+            model is returned.
         """
 
         for parameter in self.parameters():
@@ -228,11 +223,9 @@ class Module:
 
         Notes
         -----
-        Names, shapes, and dtype kinds are checked for every supplied value
-        before any parameter is assigned. This prevents a metadata mismatch
-        late in the input mapping from leaving an earlier parameter updated.
-        Values must already use the parameter backend or be host constants;
-        implicit cross-backend transfers are rejected.
+        Check every name, shape, and dtype before writing anything. This keeps
+        a bad saved value from leaving a model partly updated. Tensors must
+        already use the parameter's backend.
         """
         parameters: dict[str, Tensor] = dict(self.named_parameters())
 
@@ -262,8 +255,7 @@ class Module:
         Returns
         -------
         str
-            Module type and, for Linear, its input and output feature
-            counts.
+            Module type and, for Linear, its input and output feature counts.
         """
         return type(self).__name__
 
@@ -282,8 +274,8 @@ class Linear(Module):
 
     Notes
     -----
-    With weights W shaped (out_features, in_features), input X shaped
-    (..., in_features), and optional bias b shaped (out_features,):
+    With weights W shaped (out_features, in_features), input X shaped (...,
+    in_features), and optional bias b shaped (out_features,):
 
     .. math::
 
@@ -292,9 +284,9 @@ class Linear(Module):
         \bar W=\sum_i g_i x_i^{\mathsf T},\qquad
         \bar b=\sum_i g_i.
 
-    The index i enumerates all leading batch positions; g_i and x_i are
-    column vectors at one position. Initial parameters use standard normal
-    samples on the current factory backend.
+    The index i enumerates all leading batch positions; g_i and x_i are column
+    vectors at one position. Initial parameters use standard normal samples on
+    the current factory backend.
     """
 
     def __init__(
@@ -331,7 +323,7 @@ class Linear(Module):
         Parameters
         ----------
         tensor : Tensor
-            Input tensor on the backend that owns the computation.
+            Input tensor.
 
         Returns
         -------
@@ -351,7 +343,6 @@ class Linear(Module):
         Returns
         -------
         str
-            Module type and, for Linear, its input and output feature
-            counts.
+            Module type and, for Linear, its input and output feature counts.
         """
         return f"Linear(in_features={self.in_features}, out_features={self.out_features})"

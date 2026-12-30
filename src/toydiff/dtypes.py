@@ -1,4 +1,4 @@
-"""Backend-independent scalar types and NumPy-compatible promotion rules."""
+"""Number types and rules for choosing a shared type."""
 
 from __future__ import annotations
 
@@ -55,10 +55,9 @@ def as_dtype(value: Any) -> DType:
 
     Notes
     -----
-    Normalization reads public dtype names without importing an array
-    library. Builtin float, int, and bool map to float64, int64, and bool.
-    This describes explicit dtype requests, not Tensor's float32 default
-    for ordinary Python input values.
+    Read the type's name without importing its array library. Python float,
+    int, and bool mean float64, int64, and bool. Tensor's default for plain
+    Python values remains float32.
 
     Examples
     --------
@@ -103,11 +102,9 @@ def promote(left: Any, right: Any) -> DType:
 
     Notes
     -----
-    Both inputs are strong dtype requests: neither is treated as a weak
-    Python scalar. Mixed signed/unsigned integers may need a wider signed
-    type; combinations beyond int64 use float64. Integer-to-float promotion
-    chooses a floating width compatible with NumPy's dtype rules, which
-    does not guarantee exact representation of every large integer.
+    Use NumPy's rules for two explicit dtypes. Mixing signed and unsigned
+    integers may need a larger type. Some combinations use float64, which
+    cannot represent every large integer exactly.
 
     Examples
     --------

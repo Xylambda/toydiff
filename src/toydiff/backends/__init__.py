@@ -1,13 +1,7 @@
-"""Lazy backend selection and the eager CPU storage contract.
+"""Choose where arrays are stored and how operations run.
 
-Backends own buffers and kernels. The engine owns shapes, dtype promotion,
-operation meanings, and first-order derivatives. Kernels never record their
-own autograd graph. Missing kernels return None from lookup; kernel errors
-propagate rather than silently selecting another implementation.
-
-NumPy conversion is explicit interoperability. Its legacy writable views
-remain supported, so graph nodes retain snapshots for mutation detection.
-Mixed-backend operations require an explicit transfer with to_backend.
+A backend supplies array operations. Toydiff keeps the calculation history and
+finds gradients. See Backend for the methods an implementation needs.
 """
 
 from __future__ import annotations
@@ -27,43 +21,39 @@ _BACKENDS: dict[str, Backend] = {}
 
 @runtime_checkable
 class Backend(Protocol):
-    """Small storage and kernel interface implemented without inheritance.
+    """Methods an array backend must provide.
 
     Attributes
     ----------
     name : str
-        Adapter label shown in tensor descriptions and error messages.
+        Backend label shown in tensor descriptions and error messages.
 
     Notes
     -----
-    Buffers are opaque to the engine: only this interface inspects them.
-    Arrays are independent copies on construction; assign preserves storage.
-    Shapes are tuples of Python integers and dtypes are portable DType values.
-    Lookup may reject a dtype or attribute combination by returning None.
+    The engine uses these methods instead of inspecting array elements. Create
+    separate storage when copying, keep it when assigning, and return None from
+    lookup when an operation is not provided.
     """
 
     name: str
 
     def array(self, value: Any, dtype: DType, copy: bool = True) -> Any:
-        """Copy host values or a native buffer into owned storage.
+        """Copy host values or a backend array into owned storage.
 
         Parameters
         ----------
         value : object
-            Tensor, array-like, or scalar values accepted by the owning
-            backend.
+            Tensor, array, or number to copy.
         dtype : DType
-            Portable scalar type of the native input or requested output.
+            Number type, such as "float32".
         copy : bool, optional
-            Create independent storage when True; otherwise reuse it when
-            possible.
+            Copy values when True; otherwise reuse storage if possible.
 
         Returns
         -------
         object
-            Native buffer with the requested dtype. copy=True makes
-            independent storage; copy=False may reuse a compatible native
-            input.
+            Backend array with the requested dtype. copy=True makes independent
+            storage; copy=False may reuse a compatible native input.
         """
         ...
 
@@ -73,13 +63,12 @@ class Backend(Protocol):
         Parameters
         ----------
         data : object
-            Opaque native buffer owned by the selected backend.
+            Array stored by this backend.
 
         Returns
         -------
         tuple of int
-            Native dimensions as Python integers, with () for scalar
-            storage.
+            Array shape; () for a scalar.
         """
         ...
 
@@ -89,28 +78,28 @@ class Backend(Protocol):
         Parameters
         ----------
         data : object
-            Opaque native buffer owned by the selected backend.
+            Array stored by this backend.
 
         Returns
         -------
         DType
-            Portable dtype corresponding to the actual native buffer type.
+            Portable dtype corresponding to the actual backend array type.
         """
         ...
 
     def copy(self, data: Any) -> Any:
-        """Return an independent native buffer.
+        """Return an independent backend array.
 
         Parameters
         ----------
         data : object
-            Opaque native buffer owned by the selected backend.
+            Array stored by this backend.
 
         Returns
         -------
         object
-            Independent native buffer with identical shape, dtype, and
-            values, and no native autograd connection.
+            Independent backend array with identical shape, dtype, and values,
+            and no PyTorch gradient tracking connection.
         """
         ...
 
@@ -120,11 +109,9 @@ class Backend(Protocol):
         Parameters
         ----------
         left : object
-            Native operand buffer on this adapter; no host conversion is
-            performed.
+            Array stored by this backend.
         right : object
-            Native operand buffer on this adapter; no host conversion is
-            performed.
+            Array stored by this backend.
 
         Returns
         -------
@@ -146,15 +133,15 @@ class Backend(Protocol):
         Parameters
         ----------
         destination : object
-            Existing native buffer to update in place.
+            Array to update.
         source : object
-            Native values with shape and dtype compatible with the destination.
+            Values to copy into destination.
 
         Returns
         -------
         None
-            Copies source values into destination storage without replacing
-            its native buffer.
+            Copies source values into destination storage without replacing its
+            backend array.
         """
         ...
 
@@ -164,13 +151,13 @@ class Backend(Protocol):
         Parameters
         ----------
         data : object
-            Opaque native buffer owned by the selected backend.
+            Array stored by this backend.
 
         Returns
         -------
         numpy.ndarray
-            Writable CPU NumPy view sharing the native buffer storage. This
-            explicit interoperability path may import NumPy.
+            Writable CPU NumPy view sharing the backend array storage. This
+            conversion path may import NumPy.
         """
         ...
 
@@ -180,60 +167,59 @@ class Backend(Protocol):
         Parameters
         ----------
         data : object
-            Opaque native buffer owned by the selected backend.
+            Array stored by this backend.
 
         Returns
         -------
         bool, int, float, or list
-            Python scalar or nested lists with the native buffer values;
-            edits to exported lists do not alter storage.
+            Python scalar or nested lists with the backend array values; edits
+            to exported lists do not alter storage.
         """
         ...
 
     def lookup(
         self, operation: str, dtype: DType, attributes: dict[str, Any]
     ) -> Callable[..., Any] | None:
-        """Return a native callable, or None to request decomposition.
+        """Find a function for this operation.
 
         Parameters
         ----------
         operation : str
-            Logical operation name used to select a kernel and gradient rule.
+            Operation name, such as "add".
         dtype : DType
-            Portable scalar type of the native input or requested output.
+            Number type, such as "float32".
         attributes : dict of str to object
-            Operation-specific options such as axes, shapes, or indices.
+            Operation options.
 
         Returns
         -------
         callable or None
-            Native callable, or None when this adapter does not provide the
-            requested operation. The engine decides whether a decomposition
-            exists.
+            Function, or None when this backend does not provide the requested
+            operation. The engine decides whether a calculation from simpler
+            operations exists.
         """
         ...
 
 
 def register_backend(name: str, backend: Backend) -> None:
-    """Register an adapter, including one supplied by a native extension.
+    """Register a backend under a name.
 
     Parameters
     ----------
     name : str
         Unique name used to select this registered backend.
     backend : Backend
-        Adapter that owns every input and output buffer.
+        Backend storing the input and result arrays.
 
     Returns
     -------
     None
-        Adds the adapter to the process-local backend registry under
-        name.
+        Adds the backend to the process-local backend registry under name.
 
     Raises
     ------
     TypeError
-        If the adapter does not implement the storage contract.
+        If the backend does not implement the storage contract.
     ValueError
         If name is already registered.
     """
@@ -249,17 +235,17 @@ def register_backend(name: str, backend: Backend) -> None:
 
 
 def get_backend(backend: str | Backend | None = None) -> Backend:
-    """Resolve an adapter only when a tensor is created or explicitly moved.
+    """Find the chosen backend.
 
     Parameters
     ----------
     backend : str or Backend or None, optional
-        Adapter or registered name; None uses the current factory default.
+        Backend name or object; None uses the current choice.
 
     Returns
     -------
     Backend
-        Resolved storage adapter.
+        Resolved storage backend.
     """
     backend = _DEFAULT.get() if backend is None else backend
 
@@ -287,7 +273,7 @@ def use_backend(backend: str | Backend) -> Iterator[None]:
     Parameters
     ----------
     backend : str or Backend
-        Adapter or registered name to use for factories within the context.
+        Backend or registered name to use for factories within the context.
 
     Yields
     ------
@@ -296,10 +282,8 @@ def use_backend(backend: str | Backend) -> Iterator[None]:
 
     Notes
     -----
-    The factory default is local to this execution context and is restored
-    on exit, including when the body raises an exception. Nested contexts
-    restore the enclosing selection. Tensors already created retain their
-    original adapter; this context never moves their storage.
+    The old choice returns on exit, including after an error. Nested contexts
+    restore the enclosing choice. Existing tensors stay put.
 
     Examples
     --------

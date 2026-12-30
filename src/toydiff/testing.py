@@ -1,6 +1,4 @@
-"""
-Useful functions for testing
-"""
+"""Create matching inputs for Toydiff and PyTorch tests."""
 
 from __future__ import annotations
 
@@ -39,7 +37,7 @@ def generate_input(
         Parameters
         ----------
         shape : int or tuple[int, ...]
-            Requested dimensions; an integer specifies a one-dimensional shape.
+            Shape; an integer gives the length of a vector.
 
         Returns
         -------

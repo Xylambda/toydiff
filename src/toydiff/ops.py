@@ -1,16 +1,8 @@
-"""Logical operations, one dispatch path, and backend-independent VJPs.
+"""Operations and their derivative rules.
 
-VJP means the derivative multiplied by the incoming output sensitivity.
-Only this module records gradient nodes. Native kernels and raw-buffer
-fallbacks share exactly the same mathematical first-order derivative.
-
-In the equations below, G is the incoming sensitivity: how much the final
-quantity changes when an operation's output changes. A barred input denotes
-the contribution sent toward that input. Elementwise formulas are evaluated
-at the broadcast output shape; repeated contributions are then summed back
-to the original operand shape. This final sum is why adding a scalar to a
-matrix produces one accumulated scalar gradient rather than a matrix of
-independent scalar gradients.
+G denotes the gradient arriving from a result. A barred input is the
+contribution sent back to that input. If an operation repeated values, backward
+sums those contributions back to the original input shape.
 """
 
 from __future__ import annotations
@@ -55,20 +47,19 @@ _TRANSCENDENTAL: set[str] = {
 def _axes(
     tensor: Tensor, axis: int | tuple[int, ...] | None
 ) -> tuple[int, ...]:
-    """Normalize axes using Python metadata, including scalar reductions.
+    """Check reduction axes and turn negative axes into positive ones.
 
     Parameters
     ----------
     tensor : Tensor
-        Input tensor on the backend that owns the computation.
+        Input tensor.
     axis : int or tuple[int, ...] or None
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
 
     Returns
     -------
     tuple of int
-        Unique, nonnegative reduction axes in the requested order.
-        Scalars and an explicitly empty axis selection return ().
+        Selected axes, all nonnegative. () means no axes.
 
     Raises
     ------
@@ -80,14 +71,11 @@ def _axes(
 
     Notes
     -----
-    Negative axes count from the last dimension: -1 denotes the final axis.
-    The returned tuple preserves the requested order after conversion to
-    nonnegative indices. None selects every dimension, whereas () selects
-    none; these meanings differ for a nonscalar tensor.
+    Negative axes count from the end: -1 is the last dimension. None selects
+    all dimensions, while () selects none. Duplicate axes are rejected.
 
-    A scalar has no dimensions. For compatibility with NumPy reductions,
-    a single axis of 0 or -1 is accepted for scalars and becomes ().
-    Only shape metadata is read; numerical values stay on their backend.
+    Scalars have no dimensions. A single axis of 0 or -1 is accepted for NumPy
+    compatibility and becomes (). Only the shape is read.
 
     Examples
     --------
@@ -142,32 +130,28 @@ def _axes(
 def _inputs(
     values: tuple[Any, ...], backend: str | Backend | None = None
 ) -> tuple[tuple[Tensor, ...], Backend]:
-    """Use operand ownership, not a mutable global, to select execution.
+    """Convert constants and choose the inputs' backend.
 
     Parameters
     ----------
     values : tuple of object
         Operands to normalize; existing tensors determine the backend.
     backend : str or Backend or None, optional
-        Adapter or registered name; None uses the current factory default.
+        Backend name or object; None uses the current choice.
 
     Returns
     -------
-    tuple of tuple of Tensor and Backend
-        Normalized operands in their original order, followed by their
-        common storage adapter. Existing tensors are reused; constants
-        become leaves.
+    inputs : tuple of Tensor
+        Original tensors, with constants converted to tensors.
+    backend : Backend
+        Backend shared by the inputs.
 
     Notes
     -----
-    The first Tensor operand determines storage ownership. Python scalar
-    constants follow that tensor's dtype, except a floating-point scalar
-    combined with integer storage uses float64. Array-like constants keep
-    their declared dtype when available. Existing tensors from another
-    backend are rejected rather than silently copied.
-
-    Boolean storage combined with a Python integer promotes to int64,
-    preserving the integer value rather than coercing it to True or False.
+    The first Tensor chooses the backend. Other tensors must use the same one.
+    Python numbers usually keep that tensor's dtype; a float combined with
+    integer storage uses float64. A Python integer combined with boolean
+    storage uses int64.
 
     Examples
     --------
@@ -200,7 +184,7 @@ def _inputs(
 
 
 def _broadcast_shape(*shapes: tuple[int, ...]) -> tuple[int, ...]:
-    """Validate broadcasting from metadata, with consistent backend errors.
+    """Find the shape that all inputs can share.
 
     Parameters
     ----------
@@ -210,8 +194,8 @@ def _broadcast_shape(*shapes: tuple[int, ...]) -> tuple[int, ...]:
     Returns
     -------
     tuple of int
-        Joint elementwise output shape, or () when every supplied shape
-        is scalar or no shapes are supplied.
+        Joint elementwise output shape, or () when every supplied shape is
+        scalar or no shapes are supplied.
 
     Raises
     ------
@@ -220,10 +204,9 @@ def _broadcast_shape(*shapes: tuple[int, ...]) -> tuple[int, ...]:
 
     Notes
     -----
-    Dimensions are compared from right to left. At each position, all sizes
-    other than one must agree; missing leading dimensions behave as ones.
-    A zero dimension can therefore broadcast with one, producing zero.
-    No arrays are allocated and no numerical data is inspected.
+    Compare dimensions from right to left. Sizes must match, or one must be 1.
+    Missing dimensions count as 1. A zero can match a 1, giving zero. No arrays
+    are read or created here.
 
     Examples
     --------
@@ -248,14 +231,14 @@ def _broadcast_shape(*shapes: tuple[int, ...]) -> tuple[int, ...]:
 
 
 def _validate_shapes(operation: str, inputs: tuple[Tensor, ...]) -> None:
-    """Reject incompatible numerical shapes before entering native kernels.
+    """Check whether input shapes fit the operation.
 
     Parameters
     ----------
     operation : str
-        Logical operation name used to select a kernel and gradient rule.
+        Operation name, such as "add".
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
 
     Returns
     -------
@@ -265,11 +248,9 @@ def _validate_shapes(operation: str, inputs: tuple[Tensor, ...]) -> None:
 
     Notes
     -----
-    For matrix products, neither operand may be scalar and the contracted
-    matrix dimensions must match. Leading batch dimensions must broadcast.
-    Other binary operations use ordinary elementwise broadcasting. This
-    helper leaves operation-specific checks beyond these rules to dispatch
-    or the native kernel; calls with other operand counts are unchanged.
+    Matrix products need matching inner dimensions and compatible batch shapes.
+    Other pairs use elementwise broadcasting. The backend checks any remaining
+    operation-specific requirements.
     """
     if len(inputs) != 2:
         return
@@ -293,38 +274,43 @@ def _validate_shapes(operation: str, inputs: tuple[Tensor, ...]) -> None:
 
 
 def apply(operation: str, *values: Any, **attributes: Any) -> Tensor:
-    """Validate operands, select native or composed execution, and record once.
+    """Run an operation and save its gradient rule when needed.
 
     Parameters
     ----------
     operation : str
-        Logical operation name used to select a kernel and gradient rule.
+        Operation name, such as "add".
     *values : Tensor or array_like
         Tensor operands or constants converted on the operand backend.
     **attributes : object
-        Operation-specific options such as axes, shapes, or indices.
+        Options such as axes, shapes, or indices.
 
     Returns
     -------
     Tensor
-        One logical operation result on the operand backend. Floating-
-        point results track gradients when an operand requests them;
-        comparisons do not.
+        Operation result, with gradient history when tracking is enabled.
 
     Notes
     -----
-    Operands are normalized before kernel selection. The engine resolves
-    dtype promotion and reduction axes once, then executes a native kernel
-    or the shared decomposition. If tracking is enabled, one gradient node
-    saves independent operand/output snapshots for mutation detection.
-    Numerical kernels never create their own differentiation graph.
+    Convert inputs, choose a common dtype, and check shapes before calling the
+    backend. If needed, save one gradient rule and copies of the values it
+    needs. The where condition stays boolean.
 
     Examples
     --------
     >>> apply("multiply", Tensor([2.0, 3.0]), 2).tolist()
     [4.0, 6.0]
     """
-    inputs, backend = _inputs(values)
+    condition: Tensor | None = None
+
+    if operation == "where":
+        mask, left, right = values
+        requested = mask.backend if isinstance(mask, Tensor) else None
+        inputs, backend = _inputs((left, right), backend=requested)
+        condition = _as_tensor(mask, backend, DType.bool)._cast(DType.bool)
+    else:
+        inputs, backend = _inputs(values)
+
     _validate_shapes(operation, inputs)
     dtype: DType = inputs[0].dtype
 
@@ -348,6 +334,11 @@ def apply(operation: str, *values: Any, **attributes: Any) -> Tensor:
     data = [
         backend.array(tensor._data, dtype, copy=False) for tensor in inputs
     ]
+
+    if condition is not None:
+        inputs = (condition, *inputs)
+        data.insert(0, condition._data)
+        _broadcast_shape(*(tensor.shape for tensor in inputs))
 
     if operation == "copy":
         output = backend.copy(data[0])
@@ -383,7 +374,7 @@ def apply(operation: str, *values: Any, **attributes: Any) -> Tensor:
 
 @dataclass(slots=True)
 class _Node:
-    """A gradient record with no strong reference back to its output tensor.
+    """Remember one operation for backward.
 
     Attributes
     ----------
@@ -394,22 +385,18 @@ class _Node:
     attributes : dict of str to object
         Forward options, copied to isolate mutable indices or permutations.
     saved : tuple of object
-        Independent native copies of the input values at forward evaluation.
+        Independent copies of the input values at forward evaluation.
     output : object
-        Independent native copy of the forward output values.
-
+        Independent copy of the forward output values.
     tracked_inputs : tuple of bool
         Tracking choices captured at forward evaluation; later changes to a
         leaf cannot invent a missing gradient edge.
 
     Notes
     -----
-    The result tensor owns this record, so retaining that same tensor here
-    would create a reference cycle. Backward supplies the live result as an
-    argument instead. Native snapshots detect edits made after forward,
-    including changes through writable NumPy views. Gradient rules operate
-    on untracked wrappers of those snapshots, leaving the forward graph
-    unchanged during differentiation.
+    Keep input tensors, copied values, and the rule name. The result holds this
+    record, so the record does not hold the result tensor. This avoids a
+    reference cycle. Saved values also let backward detect later edits.
     """
 
     operation: str
@@ -467,19 +454,20 @@ class _Node:
         Parameters
         ----------
         gradient : Tensor
-            Incoming output sensitivity on the same backend.
+            Gradient arriving from the result.
         result : Tensor
             Forward result receiving the incoming gradient.
 
         Returns
         -------
         None
-            Accumulates local gradient contributions on forward-tracked operands.
+            Accumulates local gradient contributions on forward-tracked
+            operands.
 
         Notes
         -----
         Tensor.backward validates all records before invoking any of them.
-        Half-precision operands and sensitivities use float32 working values;
+        Half-precision operands and gradients use float32 working values;
         accumulation converts each contribution to its receiving leaf dtype.
         """
         backend = result.backend
@@ -514,28 +502,25 @@ class _Node:
 
 
 def _sum_to_shape(tensor: Tensor, shape: tuple[int, ...]) -> Tensor:
-    """Undo forward broadcasting by summing only dimensions actually repeated.
+    """Sum repeated gradient values back to the input shape.
 
     Parameters
     ----------
     tensor : Tensor
-        Input tensor on the backend that owns the computation.
+        Input tensor.
     shape : tuple of int
         Original operand dimensions before the forward broadcast or reduction.
 
     Returns
     -------
     Tensor
-        Sensitivity summed to the original operand shape. Returns the
-        same tensor when its shape already matches.
+        Gradient summed to the original input shape.
 
     Notes
     -----
-    Broadcasting can repeat values across new leading axes and across axes
-    that originally had size one. Backward must add those repeated
-    contributions rather than select or average them. The requested shape
-    must be a tuple describing an operand that could broadcast to the
-    incoming tensor shape; this helper does not validate arbitrary shapes.
+    Broadcasting repeats values. Backward adds the repeated contributions to
+    recover the original input shape. shape must be the tuple from a valid
+    earlier broadcast.
 
     Examples
     --------
@@ -565,32 +550,28 @@ def _restore(
     axes: tuple[int, ...],
     keepdims: bool,
 ) -> Tensor:
-    """Insert the singleton dimensions removed by a reduction.
+    """Restore removed axes and repeat values to the input shape.
 
     Parameters
     ----------
     tensor : Tensor
-        Input tensor on the backend that owns the computation.
+        Input tensor.
     shape : tuple of int
         Original operand dimensions before the forward broadcast or reduction.
     axes : tuple of int
         Normalized reduction axes whose dimensions must be restored.
     keepdims : bool
-        Keep reduced axes as dimensions of size one.
+        Keep combined dimensions with length one.
 
     Returns
     -------
     Tensor
-        Sensitivity broadcast to the original input shape after
-        reinserting any removed reduction dimensions.
+        Values repeated to fill the original input shape.
 
     Notes
     -----
-    A reduction may remove axes from its output. Their positions must be
-    reinserted as singleton dimensions before the incoming sensitivity can
-    broadcast over the original input. When keepdims is true, those
-    singleton axes are already present. The shape and axes arguments are
-    normalized tuples supplied by the forward reduction.
+    Put removed dimensions back as length-one axes, then repeat the values to
+    fill the original shape. With keepdims=True, the axes already exist.
 
     Examples
     --------
@@ -614,33 +595,25 @@ def _identity_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Pass an unchanged derivative through addition or copying.
+    """Pass the gradient through unchanged.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Incoming sensitivity unchanged; broadcasting is undone by the
-        caller.
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+        The incoming gradient, unchanged.
     """
     return gradient
 
@@ -652,33 +625,25 @@ def _subtract_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Reverse the derivative only for the subtracted operand.
+    """Negate the gradient for the subtracted input.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Incoming sensitivity for the left operand, or its negative for
-        the right operand.
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+        The gradient, negated for the right input.
     """
     return gradient if index == 0 else -gradient
 
@@ -690,33 +655,25 @@ def _multiply_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Multiply by the other operand, without backend-specific arithmetic.
+    """Multiply the gradient by the other input.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Incoming sensitivity multiplied by the other saved operand,
-        before removing broadcast repetitions.
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+        The gradient times the other input.
     """
     return gradient * inputs[1 - index]
 
@@ -728,33 +685,25 @@ def _divide_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Differentiate only the requested side of a quotient.
+    """Apply the derivative of division.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Requested quotient derivative multiplied by the incoming
-        sensitivity, before broadcast reduction.
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+        The gradient times the requested quotient derivative.
     """
     left, right = inputs
     return gradient / right if index == 0 else -gradient * left / (right**2)
@@ -767,33 +716,25 @@ def _power_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Avoid evaluating undefined derivatives of inactive power operands.
+    """Calculate the requested base or exponent gradient.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Sensitivity for the requested base or exponent. Inactive
-        derivatives are not evaluated.
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+        The requested base or exponent gradient.
     """
     base, exponent = inputs
 
@@ -819,33 +760,25 @@ def _unary_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Apply the local derivative documented on each public unary operation.
+    """Multiply by the operation's derivative.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Incoming sensitivity multiplied by the local derivative
-        selected by attrs["_op"].
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+        The gradient times the local derivative.
     """
     return gradient * _DERIVATIVES[attrs["_op"]](inputs[0], output)
 
@@ -857,33 +790,25 @@ def _extreme_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Split exact elementwise ties while preserving strict winning masks.
+    """Send gradients to winners and split exact ties.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Sensitivity masked to the winning operand, with half assigned
-        to each operand at exact ties.
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+        Gradients for winning values, split equally at exact ties.
     """
     left, right = inputs[index], inputs[1 - index]
     winner = left > right if attrs["_op"] == "maximum" else left < right
@@ -900,33 +825,25 @@ def _reduce_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Restore axes, counts, tie sharing, and corrected deviation gradients.
+    """Spread a reduced result's gradient back to its inputs.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Sensitivity restored to the input shape, including sample-count
-        scaling or exact-tie sharing as needed.
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+        Gradients spread back to the input shape.
     """
     tensor = inputs[0]
     axes, keepdims = attrs["axis"], attrs.get("keepdims", False)
@@ -962,37 +879,36 @@ def _reshape_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Use the same C or F traversal order to restore the original shape.
+    """Reshape the gradient to the original input shape.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Sensitivity reshaped to the original input dimensions using the
-        forward traversal order.
+        Gradient reshaped to the original input dimensions.
 
     Notes
     -----
     The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+    gradients. The returned local contribution is reduced to the original
+    operand shape by the caller before accumulation; it does not create a
+    higher-order gradient graph.
 
-    Order A must be resolved from the forward input, not the incoming
-    gradient layout. The optional native reshape attribute like supplies
-    that saved layout reference without exposing array flags to the engine.
+    Order A must be resolved from the forward input, not the incoming gradient
+    layout. The optional native reshape attribute like supplies that saved
+    layout reference without exposing array flags to the engine.
     """
     options: dict[str, Any] = {"order": attrs.get("order", "C")}
 
@@ -1009,32 +925,25 @@ def _transpose_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Invert a normalized forward permutation.
+    """Undo the forward axis permutation.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Sensitivity permuted by the inverse forward axis permutation.
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+        Gradient with the forward axis permutation undone.
     """
     axes = attrs.get("axes")
     axes = tuple(reversed(range(inputs[0].ndim))) if axes is None else axes
@@ -1050,33 +959,25 @@ def _matmul_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Promote vectors, swap matrix axes, and restore the chosen operand.
+    """Calculate one input's matrix-product gradient.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Requested matrix-product sensitivity with vector dimensions
-        restored. The caller sums any broadcast batch dimensions.
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+        One input's gradient; the caller sums repeated batch contributions.
     """
     left, right = inputs
     a = left.reshape((1, left.shape[0])) if left.ndim == 1 else left
@@ -1118,76 +1019,29 @@ def _slice_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Accumulate all repeated-index contributions through a required kernel.
+    """Add selected gradients back to their original positions.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Input-shaped sensitivity containing the sum of all
-        contributions to each selected index; unselected positions are
-        zero.
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+        Input-shaped gradient, adding contributions for repeated indices.
     """
     return apply(
         "scatter_add", gradient, shape=inputs[0].shape, key=attrs["key"]
     )
-
-
-def _broadcast_vjp(
-    index: int,
-    inputs: tuple[Tensor, ...],
-    output: Tensor,
-    gradient: Tensor,
-    attrs: dict[str, Any],
-) -> Tensor:
-    """Let common unbroadcasting restore the operand shape.
-
-    Parameters
-    ----------
-    index : int
-        Operand position whose gradient contribution is requested.
-    inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
-    output : Tensor
-        Saved forward result.
-    gradient : Tensor
-        Incoming output sensitivity on the same backend.
-    attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
-
-    Returns
-    -------
-    Tensor
-        Incoming sensitivity unchanged; the caller sums the repeated
-        broadcast dimensions.
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
-    """
-    return gradient
 
 
 def _where_vjp(
@@ -1197,37 +1051,26 @@ def _where_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Pass gradients only through the branch selected in forward.
+    """Send gradients through the selected branch.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Sensitivity masked to the selected numerical branch, or zeros
-        for the condition operand.
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+        Gradients for the selected branch.
     """
-    if index == 0:
-        return zeros_like(inputs[0])
-
     return (
         where(inputs[0], gradient, 0)
         if index == 1
@@ -1242,33 +1085,25 @@ def _normalized_vjp(
     gradient: Tensor,
     attrs: dict[str, Any],
 ) -> Tensor:
-    """Use the same normalization derivative for native and decomposed kernels.
+    """Calculate softmax or log-softmax gradients.
 
     Parameters
     ----------
     index : int
-        Operand position whose gradient contribution is requested.
+        Which input to differentiate.
     inputs : tuple[Tensor, ...]
-        Operands saved from the forward computation.
+        Saved input tensors.
     output : Tensor
-        Saved forward result.
+        Saved result.
     gradient : Tensor
-        Incoming output sensitivity on the same backend.
+        Gradient arriving from the result.
     attrs : dict of str to object
-        Forward attributes, including the logical operation under "_op".
+        Operation options; "_op" gives its name.
 
     Returns
     -------
     Tensor
-        Softmax or log-softmax sensitivity with the input shape and
-        forward normalization axes.
-
-    Notes
-    -----
-    The backward engine supplies saved, untracked operands and output
-    sensitivities. The returned local contribution is reduced to the original
-    operand shape by the caller before accumulation; it does not create
-    a higher-order gradient graph.
+        Softmax or log-softmax gradients with the input shape.
     """
     axes = attrs["axis"]
 
@@ -1312,7 +1147,7 @@ _RULES.update(
     transpose=_transpose_vjp,
     matmul=_matmul_vjp,
     slice=_slice_vjp,
-    broadcast_to=_broadcast_vjp,
+    broadcast_to=_identity_vjp,
     where=_where_vjp,
     softmax=_normalized_vjp,
     log_softmax=_normalized_vjp,
@@ -1329,13 +1164,12 @@ def add(left: Any, right: Any, **kwargs: Any) -> Tensor:
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Elementwise sum with the broadcast shape and promoted operand
-        dtype.
+        Sum, using the shared shape and dtype.
 
     Notes
     -----
@@ -1361,13 +1195,12 @@ def subtract(left: Any, right: Any, **kwargs: Any) -> Tensor:
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Elementwise difference with the broadcast shape and promoted
-        dtype.
+        Difference, using the shared shape and dtype.
 
     Notes
     -----
@@ -1393,13 +1226,12 @@ def multiply(left: Any, right: Any, **kwargs: Any) -> Tensor:
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Elementwise product with the broadcast shape and promoted
-        dtype.
+        Product, using the shared shape and dtype.
 
     Notes
     -----
@@ -1425,13 +1257,12 @@ def divide(left: Any, right: Any, **kwargs: Any) -> Tensor:
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Elementwise quotient with the broadcast shape. Integer inputs
-        produce floating-point results.
+        Quotient, using the shared shape. Integer inputs give floats.
 
     Notes
     -----
@@ -1458,13 +1289,13 @@ def power(base: Any, exponent: Any, **kwargs: Any) -> Tensor:
     exponent : Tensor or array_like
         Exponent values; Tensor or array-like constant.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Elementwise powers with the broadcast shape. Domain errors
-        follow the numerical backend.
+        Powers, using the shared shape. Invalid real powers follow backend
+        rules.
 
     Notes
     -----
@@ -1489,9 +1320,9 @@ def negative(tensor: Any, **kwargs: Any) -> Tensor:
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
@@ -1512,13 +1343,12 @@ def exp(tensor: Any) -> Tensor:
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
 
     Returns
     -------
     Tensor
-        Elementwise exponential with the input shape; integer inputs
-        are promoted to float64.
+        Exponentials with the input shape; integer inputs become float64.
 
     Examples
     --------
@@ -1534,15 +1364,14 @@ def log(tensor: Any, **kwargs: Any) -> Tensor:
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Natural logarithms with the input shape. Nonpositive real
-        inputs follow the backend domain conventions.
+        Natural logarithms with the input shape; integer inputs become float64.
 
     Examples
     --------
@@ -1558,15 +1387,14 @@ def sin(tensor: Any, **kwargs: Any) -> Tensor:
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Elementwise sine with the input shape, interpreting values in
-        radians.
+        Sines with the input shape. Inputs are in radians.
 
     Examples
     --------
@@ -1582,15 +1410,14 @@ def cos(tensor: Any, **kwargs: Any) -> Tensor:
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Elementwise cosine with the input shape, interpreting values in
-        radians.
+        Cosines with the input shape. Inputs are in radians.
 
     Examples
     --------
@@ -1606,15 +1433,14 @@ def tan(tensor: Any, **kwargs: Any) -> Tensor:
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Elementwise tangent with the input shape, interpreting values
-        in radians.
+        Tangents with the input shape. Inputs are in radians.
 
     Examples
     --------
@@ -1625,20 +1451,20 @@ def tan(tensor: Any, **kwargs: Any) -> Tensor:
 
 
 def sigmoid(tensor: Any, **kwargs: Any) -> Tensor:
-    r"""Compute the stable logistic function using native or composed execution.
+    r"""Compute the stable logistic function using backend functions or simpler
+    operations.
 
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Probabilities between zero and one with the input shape. Finite
-        extreme inputs use a stable evaluation.
+        Values between zero and one, with the input shape.
 
     Notes
     -----
@@ -1660,13 +1486,12 @@ def sign(tensor: Any) -> Tensor:
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
 
     Returns
     -------
     Tensor
-        Values -1, 0, or 1 with the input shape; NaNs follow the
-        backend convention.
+        -1, 0, or 1 for each value. NaNs follow backend rules.
 
     Notes
     -----
@@ -1691,12 +1516,12 @@ def abs(tensor: Any) -> Tensor:
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
 
     Returns
     -------
     Tensor
-        Nonnegative absolute values with the input shape and dtype.
+        Absolute values with the input shape and dtype.
 
     Notes
     -----
@@ -1722,13 +1547,12 @@ def maximum(left: Any, right: Any, **kwargs: Any) -> Tensor:
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Larger values at each broadcast position, with promoted operand
-        dtype.
+        Larger values at each position in the shared shape.
 
     Notes
     -----
@@ -1740,9 +1564,9 @@ def maximum(left: Any, right: Any, **kwargs: Any) -> Tensor:
 
     Broadcast dimensions are summed before either gradient is accumulated.
 
-    If either operand is NaN, both operands receive the incoming sensitivity
-    at that position. This explicitly follows PyTorch's NaN-gradient
-    convention rather than choosing an arbitrary winner.
+    If either operand is NaN, both operands receive the incoming gradient at
+    that position. This explicitly follows PyTorch's NaN-gradient convention
+    rather than choosing an arbitrary winner.
 
     Examples
     --------
@@ -1762,13 +1586,12 @@ def minimum(left: Any, right: Any, **kwargs: Any) -> Tensor:
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Smaller values at each broadcast position, with promoted
-        operand dtype.
+        Smaller values at each position in the shared shape.
 
     Notes
     -----
@@ -1780,9 +1603,9 @@ def minimum(left: Any, right: Any, **kwargs: Any) -> Tensor:
     The other operand uses the reversed strict comparison. Unequal nearby
     values are never treated as ties.
 
-    If either operand is NaN, both operands receive the incoming sensitivity
-    at that position. This explicitly follows PyTorch's NaN-gradient
-    convention rather than choosing an arbitrary winner.
+    If either operand is NaN, both operands receive the incoming gradient at
+    that position. This explicitly follows PyTorch's NaN-gradient convention
+    rather than choosing an arbitrary winner.
 
     Examples
     --------
@@ -1802,13 +1625,12 @@ def matmul(left: Any, right: Any, **kwargs: Any) -> Tensor:
     right : Tensor or array_like
         Right operand; Tensor or broadcastable array-like constant.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Vector dot product, matrix product, or broadcast batch of
-        matrix products. Two vectors yield a scalar.
+        Matrix product or vector dot product. Two vectors give a scalar.
 
     Raises
     ------
@@ -1849,8 +1671,7 @@ def fma(left: Any, right: Any, bias: Any) -> Tensor:
     Returns
     -------
     Tensor
-        Matrix product plus the broadcast bias, recorded as the
-        composition of matmul and addition.
+        Matrix product plus the bias.
 
     Notes
     -----
@@ -1876,13 +1697,12 @@ def cosh(tensor: Any) -> Tensor:
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
 
     Returns
     -------
     Tensor
-        Elementwise hyperbolic cosine with the input shape. The
-        exponential composition can overflow for large magnitudes.
+        Hyperbolic cosines with the input shape.
 
     Examples
     --------
@@ -1898,13 +1718,12 @@ def sinh(tensor: Any) -> Tensor:
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
 
     Returns
     -------
     Tensor
-        Elementwise hyperbolic sine with the input shape. The
-        exponential composition can overflow for large magnitudes.
+        Hyperbolic sines with the input shape.
 
     Examples
     --------
@@ -1922,7 +1741,7 @@ def reshape(
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
     newshape : int or tuple[int, ...]
         Output dimensions; one dimension may be -1 to infer its size.
     order : str, optional
@@ -1932,8 +1751,7 @@ def reshape(
     Returns
     -------
     Tensor
-        Tensor with the requested shape and unchanged element count,
-        connected to the input gradient graph.
+        The same values in the requested shape, with gradients still connected.
 
     Notes
     -----
@@ -1959,15 +1777,14 @@ def transpose(tensor: Any, axes: tuple[int, ...] | None = None) -> Tensor:
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
     axes : tuple[int, ...] or None, optional
         Axis permutation; None reverses all dimensions.
 
     Returns
     -------
     Tensor
-        Tensor with dimensions permuted by axes; the dtype and element
-        count are unchanged.
+        The same values with dimensions in the requested order.
 
     Notes
     -----
@@ -1997,26 +1814,25 @@ def sum(
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Keep reduced axes as dimensions of size one.
+        Keep combined dimensions with length one.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Sums with selected dimensions removed or retained as ones.
-        Integer accumulation uses int64, or uint64 for unsigned inputs.
+        Sums over the selected dimensions. Integer sums use int64 or uint64.
 
     Notes
     -----
-    An axis of None reduces every dimension; () selects no dimensions.
-    Negative indices count from the last axis. keepdims retains the
-    selected positions as size-one dimensions, which is useful when the
-    result must broadcast back against the input.
+    An axis of None reduces every dimension; () selects no dimensions. Negative
+    indices count from the last axis. keepdims retains the selected positions
+    as size-one dimensions, which is useful when the result must broadcast back
+    against the input.
 
     Examples
     --------
@@ -2039,17 +1855,16 @@ def mean(
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Keep reduced axes as dimensions of size one.
+        Keep combined dimensions with length one.
 
     Returns
     -------
     Tensor
-        Averages with selected dimensions removed or retained as ones.
-        Integer inputs are promoted to float64.
+        Averages over the selected dimensions. Integer inputs become float64.
 
     Warns
     -----
@@ -2062,10 +1877,10 @@ def mean(
 
         y=\frac1N\sum_i x_i,\qquad \bar x_i=\frac GN.
 
-    An axis of None reduces every dimension; () selects no dimensions.
-    Negative indices count from the last axis. keepdims retains the
-    selected positions as size-one dimensions, which is useful when the
-    result must broadcast back against the input.
+    An axis of None reduces every dimension; () selects no dimensions. Negative
+    indices count from the last axis. keepdims retains the selected positions
+    as size-one dimensions, which is useful when the result must broadcast back
+    against the input.
 
     Examples
     --------
@@ -2086,19 +1901,18 @@ def max(
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Keep reduced axes as dimensions of size one.
+        Keep combined dimensions with length one.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Largest value in each reduction group, with selected dimensions
-        removed or retained as ones.
+        Largest values over the selected dimensions.
 
     Raises
     ------
@@ -2115,10 +1929,10 @@ def max(
 
     Each selected reduction group has its own output y and tie count m.
 
-    An axis of None reduces every dimension; () selects no dimensions.
-    Negative indices count from the last axis. keepdims retains the
-    selected positions as size-one dimensions, which is useful when the
-    result must broadcast back against the input.
+    An axis of None reduces every dimension; () selects no dimensions. Negative
+    indices count from the last axis. keepdims retains the selected positions
+    as size-one dimensions, which is useful when the result must broadcast back
+    against the input.
 
     Examples
     --------
@@ -2139,19 +1953,18 @@ def min(
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Keep reduced axes as dimensions of size one.
+        Keep combined dimensions with length one.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Smallest value in each reduction group, with selected
-        dimensions removed or retained as ones.
+        Smallest values over the selected dimensions.
 
     Raises
     ------
@@ -2165,12 +1978,12 @@ def min(
         y=\min_i x_i,\qquad
         \bar x_i=\frac{G\,\mathbf{1}_{x_i=y}}{\sum_j\mathbf{1}_{x_j=y}}.
 
-    Reduced dimensions are restored before the output sensitivity is broadcast.
+    Reduced dimensions are restored before the output gradient is broadcast.
 
-    An axis of None reduces every dimension; () selects no dimensions.
-    Negative indices count from the last axis. keepdims retains the
-    selected positions as size-one dimensions, which is useful when the
-    result must broadcast back against the input.
+    An axis of None reduces every dimension; () selects no dimensions. Negative
+    indices count from the last axis. keepdims retains the selected positions
+    as size-one dimensions, which is useful when the result must broadcast back
+    against the input.
 
     Examples
     --------
@@ -2191,19 +2004,18 @@ def std(
     Parameters
     ----------
     tensor : Tensor or array_like
-        Tensor or array-like values; constants use the current factory backend.
+        Tensor or values to turn into a tensor.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
     ddof : int, optional
         Correction subtracted from the sample count in the variance divisor.
     keepdims : bool, optional
-        Keep reduced axes as dimensions of size one.
+        Keep combined dimensions with length one.
 
     Returns
     -------
     Tensor
-        Standard deviations with selected dimensions removed or
-        retained as ones. Integer inputs are promoted to float64.
+        Standard deviations over the selected dimensions.
 
     Notes
     -----
@@ -2213,15 +2025,15 @@ def std(
         s=\sqrt{\frac{\sum_i(x_i-\mu)^2}{\max(N-\mathrm{ddof},0)}},\qquad
         \bar x_i=\frac{G(x_i-\mu)}{(\max(N-\mathrm{ddof},0))s}.
 
-    The derivative at s=0 is defined as zero. Each selected reduction group
-    has its own sample count. A nonpositive effective divisor produces NaN
-    for constant groups and infinity for nonconstant groups. Such gradients
-    are undefined.
+    The derivative at s=0 is defined as zero. Each selected reduction group has
+    its own sample count. A nonpositive effective divisor produces NaN for
+    constant groups and infinity for nonconstant groups. Such gradients are
+    undefined.
 
-    An axis of None reduces every dimension; () selects no dimensions.
-    Negative indices count from the last axis. keepdims retains the
-    selected positions as size-one dimensions, which is useful when the
-    result must broadcast back against the input.
+    An axis of None reduces every dimension; () selects no dimensions. Negative
+    indices count from the last axis. keepdims retains the selected positions
+    as size-one dimensions, which is useful when the result must broadcast back
+    against the input.
 
     Examples
     --------
@@ -2246,8 +2058,7 @@ def where(condition: Any, left: Any, right: Any) -> Tensor:
     Returns
     -------
     Tensor
-        Values selected from left and right with the joint broadcast
-        shape and the numerical branches' promoted dtype.
+        Selected values, using the shared shape and the branches' common dtype.
 
     Notes
     -----
@@ -2268,43 +2079,7 @@ def where(condition: Any, left: Any, right: Any) -> Tensor:
     >>> where(x > 0, x, 0).tolist()
     [0.0, 3.0]
     """
-    requested = condition.backend if isinstance(condition, Tensor) else None
-    branches, backend = _inputs((left, right), backend=requested)
-    condition = _as_tensor(condition, backend, DType.bool)
-
-    if condition.dtype != DType.bool:
-        condition = condition._cast(DType.bool)
-
-    left, right = branches
-    tensors = (condition, left, right)
-    _broadcast_shape(*(tensor.shape for tensor in tensors))
-    dtype = promote(left.dtype, right.dtype)
-    data = execute(
-        backend,
-        "where",
-        condition._data,
-        left._cast(dtype)._data,
-        right._cast(dtype)._data,
-    )
-    tracking = left.track_gradient or right.track_gradient
-    result = Tensor._from_data(
-        data,
-        backend,
-        tracking=tracking,
-        parents=list(tensors) if tracking else None,
-        op_name="where",
-    )
-
-    if tracking:
-        result.backward_fn = _Node(
-            "where",
-            tensors,
-            {},
-            tuple(backend.copy(x._data) for x in tensors),
-            backend.copy(result._data),
-        )
-
-    return result
+    return apply("where", condition, left, right)
 
 
 def _factory(
@@ -2315,28 +2090,27 @@ def _factory(
     backend: str | Backend | None,
     **kwargs: Any,
 ) -> Tensor:
-    """Allocate one independent leaf on the requested factory backend.
+    """Create a tensor on the chosen backend.
 
     Parameters
     ----------
     operation : str
-        Logical operation name used to select a kernel and gradient rule.
+        Operation name, such as "add".
     shape : int or tuple[int, ...]
-        Requested dimensions; an integer specifies a one-dimensional shape.
+        Shape; an integer gives the length of a vector.
     dtype : DType or str or dtype
-        Portable dtype name or supported library dtype; see DType.
+        Number type, such as "float32".
     tracking : bool
-        Whether this floating-point tensor participates in differentiation.
+        Whether to calculate gradients for this tensor.
     backend : str or Backend or None
-        Adapter or registered name; None uses the current factory default.
+        Backend name or object; None uses the current choice.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Independent leaf with the requested dimensions, dtype, gradient
-        setting, and resolved storage backend.
+        New tensor with the requested shape, dtype, tracking, and backend.
     """
     backend = get_backend(backend)
     kind = as_dtype(dtype)
@@ -2363,21 +2137,20 @@ def ones(
     Parameters
     ----------
     shape : int or tuple[int, ...]
-        Requested dimensions; an integer specifies a one-dimensional shape.
+        Shape; an integer gives the length of a vector.
     dtype : DType or str or dtype, optional
-        Portable dtype name or supported library dtype; see DType.
+        Number type, such as "float32".
     track_gradient : bool, optional
-        Whether the floating-point leaf should accumulate gradients.
+        Whether to calculate gradients for this tensor.
     backend : str or Backend or None, optional
-        Adapter or registered name; None uses the current factory default.
+        Backend name or object; None uses the current choice.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Independent leaf filled with ones, using the requested shape,
-        dtype, and backend.
+        New tensor filled with ones on the chosen backend.
 
     Examples
     --------
@@ -2402,21 +2175,20 @@ def zeros(
     Parameters
     ----------
     shape : int or tuple[int, ...]
-        Requested dimensions; an integer specifies a one-dimensional shape.
+        Shape; an integer gives the length of a vector.
     dtype : DType or str or dtype, optional
-        Portable dtype name or supported library dtype; see DType.
+        Number type, such as "float32".
     track_gradient : bool, optional
-        Whether the floating-point leaf should accumulate gradients.
+        Whether to calculate gradients for this tensor.
     backend : str or Backend or None, optional
-        Adapter or registered name; None uses the current factory default.
+        Backend name or object; None uses the current choice.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Independent leaf filled with zeros, using the requested shape,
-        dtype, and backend.
+        New tensor filled with zeros on the chosen backend.
 
     Examples
     --------
@@ -2441,21 +2213,20 @@ def empty(
     Parameters
     ----------
     shape : int or tuple[int, ...]
-        Requested dimensions; an integer specifies a one-dimensional shape.
+        Shape; an integer gives the length of a vector.
     dtype : DType or str or dtype, optional
-        Portable dtype name or supported library dtype; see DType.
+        Number type, such as "float32".
     track_gradient : bool, optional
-        Whether the floating-point leaf should accumulate gradients.
+        Whether to calculate gradients for this tensor.
     backend : str or Backend or None, optional
-        Adapter or registered name; None uses the current factory default.
+        Backend name or object; None uses the current choice.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Independent leaf with uninitialized values. Read it only after
-        assigning every element.
+        New tensor with uninitialized values. Assign values before reading it.
 
     Examples
     --------
@@ -2477,19 +2248,18 @@ def ones_like(
     Parameters
     ----------
     tensor : Tensor
-        Input tensor on the backend that owns the computation.
+        Input tensor.
     dtype : DType or str or dtype, optional
-        Portable dtype name or supported library dtype; see DType.
+        Number type, such as "float32".
     track_gradient : bool, optional
-        Whether the floating-point leaf should accumulate gradients.
+        Whether to calculate gradients for this tensor.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Independent ones with the input shape and backend. The default
-        dtype is float32; dtype=None preserves the input dtype.
+        Ones with matching shape and backend. dtype=None keeps the input dtype.
 
     Examples
     --------
@@ -2519,19 +2289,19 @@ def zeros_like(
     Parameters
     ----------
     tensor : Tensor
-        Input tensor on the backend that owns the computation.
+        Input tensor.
     dtype : DType or str or dtype, optional
-        Portable dtype name or supported library dtype; see DType.
+        Number type, such as "float32".
     track_gradient : bool, optional
-        Whether the floating-point leaf should accumulate gradients.
+        Whether to calculate gradients for this tensor.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Independent zeros with the input shape and backend. The default
-        dtype is float32; dtype=None preserves the input dtype.
+        Zeros with matching shape and backend. dtype=None keeps the input
+        dtype.
 
     Examples
     --------
@@ -2558,20 +2328,18 @@ def empty_like(
     Parameters
     ----------
     tensor : Tensor
-        Input tensor on the backend that owns the computation.
+        Input tensor.
     dtype : DType or str or dtype, optional
-        Portable dtype name or supported library dtype; see DType.
+        Number type, such as "float32".
     track_gradient : bool, optional
-        Whether the floating-point leaf should accumulate gradients.
+        Whether to calculate gradients for this tensor.
     **kwargs : object
-        Additional keyword options forwarded to the operation kernel.
+        Extra options passed to the backend function.
 
     Returns
     -------
     Tensor
-        Independent uninitialized tensor with the input shape and
-        backend. The default dtype is float32; dtype=None preserves the
-        input dtype.
+        Uninitialized values with matching shape and backend.
 
     Examples
     --------

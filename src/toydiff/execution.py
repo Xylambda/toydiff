@@ -1,8 +1,7 @@
-"""One native-or-composed dispatch path, independent of array implementations.
+"""Run backend functions or combine simpler operations.
 
-Decompositions call required raw kernels, not Tensor operations, so a logical
-operation records exactly one engine gradient rule. Dependencies point only
-toward simpler operations. Kernel errors propagate unchanged.
+These functions work on backend arrays. The operation layer handles Tensor
+objects and saves the derivative rules.
 """
 
 from __future__ import annotations
@@ -17,43 +16,37 @@ from toydiff.dtypes import DType, as_dtype
 def execute(
     backend: Backend, operation: str, *data: Any, **attributes: Any
 ) -> Any:
-    """Run native support or the shared decomposition for an operation.
+    """Call the backend, or use simpler operations when needed.
 
     Parameters
     ----------
     backend : Backend
-        Adapter that owns every input and output buffer.
+        Backend storing the input and result arrays.
     operation : str
-        Logical operation name used to select a kernel and gradient rule.
+        Operation name, such as "add".
     *data : object
-        Opaque native input buffers owned by the selected backend.
+        Input arrays stored by the backend.
     **attributes : object
-        Operation-specific options such as axes, shapes, or indices.
+        Options such as axes, shapes, or indices.
 
     Returns
     -------
     object
-        Native output buffer owned by backend. Only Toydiff dispatch
-        wraps this result in a Tensor or records gradient state.
+        Backend array containing the result.
 
     Raises
     ------
     NotImplementedError
-        If neither a native kernel nor a shared decomposition is available.
+        If neither a backend function nor a simpler calculation is available.
 
     Notes
     -----
-    A missing lookup result requests the registered shared decomposition.
-    If neither exists, execution raises NotImplementedError. An exception
-    from an available native kernel propagates unchanged; it does not cause
-    a fallback or a backend transfer. Factory calls without input buffers
-    must supply dtype in their attributes.
+    Use the backend function if it exists. Otherwise, try a calculation built
+    from simpler operations. Errors from a function are passed on.
 
-    Mean, standard deviation, sigmoid, and normalization use float32 working
-    buffers for float16 inputs, then cast outputs back to float16. This
-    prevents sample counts or intermediate sums from overflowing half
-    precision. Empty softmax and log-softmax inputs return independent
-    empty buffers without attempting an undefined maximum reduction.
+    Float16 means, standard deviations, sigmoid, and softmax use float32 for
+    intermediate values to avoid overflow. Results return to float16. Empty
+    softmax inputs stay empty.
 
     Examples
     --------
@@ -101,17 +94,17 @@ def _constant(backend: Backend, data: Any, value: float | int) -> Any:
     Parameters
     ----------
     backend : Backend
-        Adapter that owns every input and output buffer.
+        Backend storing the input and result arrays.
     data : object
-        Opaque native buffer owned by the selected backend.
+        Array stored by this backend.
     value : float or int
         Scalar value to create in the buffer dtype.
 
     Returns
     -------
     object
-        Scalar native buffer in the same dtype as data, allocated on
-        the same backend.
+        Scalar backend array in the same dtype as data, allocated on the same
+        backend.
     """
     return backend.array(value, backend.dtype(data))
 
@@ -122,17 +115,17 @@ def _subtract(backend: Backend, left: Any, right: Any) -> Any:
     Parameters
     ----------
     backend : Backend
-        Adapter that owns every input and output buffer.
+        Backend storing the input and result arrays.
     left : object
-        Native operand buffer on this adapter; no host conversion is performed.
+        Array stored by this backend.
     right : object
-        Native operand buffer on this adapter; no host conversion is performed.
+        Array stored by this backend.
 
     Returns
     -------
     object
-        Native elementwise difference with the broadcast shape of left
-        and right.
+        Native elementwise difference with the broadcast shape of left and
+        right.
     """
     return execute(backend, "add", left, execute(backend, "negative", right))
 
@@ -148,19 +141,19 @@ def _mean(
     Parameters
     ----------
     backend : Backend
-        Adapter that owns every input and output buffer.
+        Backend storing the input and result arrays.
     data : object
-        Opaque native buffer owned by the selected backend.
+        Array stored by this backend.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Keep reduced axes as dimensions of size one.
+        Keep combined dimensions with length one.
 
     Returns
     -------
     object
-        Native mean buffer with the selected axes removed, or retained
-        as singleton dimensions when keepdims is true.
+        Native mean buffer with the selected axes removed, or retained as
+        singleton dimensions when keepdims is true.
 
     Notes
     -----
@@ -189,21 +182,21 @@ def _std(
     Parameters
     ----------
     backend : Backend
-        Adapter that owns every input and output buffer.
+        Backend storing the input and result arrays.
     data : object
-        Opaque native buffer owned by the selected backend.
+        Array stored by this backend.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Keep reduced axes as dimensions of size one.
+        Keep combined dimensions with length one.
     ddof : int, optional
         Correction subtracted from the sample count in the variance divisor.
 
     Returns
     -------
     object
-        Native corrected-standard-deviation buffer, following the
-        reduction shape selected by axis and keepdims.
+        Native corrected-standard-deviation buffer, following the reduction
+        shape selected by axis and keepdims.
 
     Notes
     -----
@@ -239,15 +232,15 @@ def _sigmoid(backend: Backend, data: Any) -> Any:
     Parameters
     ----------
     backend : Backend
-        Adapter that owns every input and output buffer.
+        Backend storing the input and result arrays.
     data : object
-        Opaque native buffer owned by the selected backend.
+        Array stored by this backend.
 
     Returns
     -------
     object
-        Native probabilities with the input shape, evaluated without a
-        positive exponential argument for finite inputs.
+        Native probabilities with the input shape, evaluated without a positive
+        exponential argument for finite inputs.
 
     Notes
     -----
@@ -282,27 +275,25 @@ def _normalized(
     Parameters
     ----------
     backend : Backend
-        Adapter that owns every input and output buffer.
+        Backend storing the input and result arrays.
     data : object
-        Opaque native buffer owned by the selected backend.
+        Array stored by this backend.
     axis : int or tuple[int, ...] or None
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
     logarithmic : bool
         Return log probabilities when True, probabilities otherwise.
 
     Returns
     -------
     object
-        Native probabilities or log probabilities with the input shape;
-        normalization groups are defined by axis.
+        Native probabilities or log probabilities with the input shape; groups
+        are defined by axis.
 
     Notes
     -----
-    Subtracting the largest score makes every exponential argument
-    nonpositive for finite inputs, reducing overflow risk. Reductions retain
-    singleton axes so the group maximum and denominator broadcast over the
-    input. The logarithmic branch works directly with shifted scores and
-    log of the denominator, avoiding log of underflowed probabilities.
+    Subtract the largest score before taking exponentials to avoid overflow.
+    Keep the combined axes so division can repeat their values over the input.
+    The log form avoids taking log of tiny probabilities.
     """
     maximum = execute(backend, "max", data, axis=axis, keepdims=True)
     shifted = execute(backend, "subtract", data, maximum)
@@ -325,17 +316,17 @@ def _softmax(
     Parameters
     ----------
     backend : Backend
-        Adapter that owns every input and output buffer.
+        Backend storing the input and result arrays.
     data : object
-        Opaque native buffer owned by the selected backend.
+        Array stored by this backend.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
 
     Returns
     -------
     object
-        Native normalized probabilities with the input shape, using the
-        stable shared decomposition.
+        Native normalized probabilities with the input shape, using the stable
+        shared calculation from simpler operations.
     """
     return _normalized(backend, data, axis, logarithmic=False)
 
@@ -348,17 +339,17 @@ def _log_softmax(
     Parameters
     ----------
     backend : Backend
-        Adapter that owns every input and output buffer.
+        Backend storing the input and result arrays.
     data : object
-        Opaque native buffer owned by the selected backend.
+        Array stored by this backend.
     axis : int or tuple[int, ...] or None, optional
-        Axes to reduce or normalize; None selects all axes.
+        Dimensions to combine; None selects all.
 
     Returns
     -------
     object
-        Native log probabilities with the input shape, computed without
-        taking logarithms of rounded probabilities.
+        Native log probabilities with the input shape, computed without taking
+        logarithms of rounded probabilities.
     """
     return _normalized(backend, data, axis, logarithmic=True)
 

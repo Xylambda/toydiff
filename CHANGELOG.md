@@ -7,6 +7,10 @@ versioning history and are retained for reference.
 
 ### Added
 
+- A short usage guide, a design guide, and separate Sphinx API pages. Build
+  their HTML in `docs/_build/html/`, which Git ignores.
+- `unref` in the development environment, with a check documented in the
+  README and agent guide. Its public-method exceptions are limited to Tensor.
 - 319 additional audit cases, bringing the suite to 1,018 tests, covering
   multi-backend regressions for empty normalization, low precision,
   dtype promotion, indexing, gradient lifecycle, and optimizer preflight.
@@ -82,6 +86,12 @@ versioning history and are retained for reference.
 
 ### Changed
 
+- Shortened the README and docstrings, keeping parameters, results, math,
+  and examples while replacing dense internal language.
+- Reused the normal operation path for `where`, simplified backward and SGD
+  loops, and removed a duplicate gradient helper and unused backend setup.
+- Removed unused model training state and redundant exception constructors;
+  exceptions use Python's standard message handling.
 - Replaced the operation inheritance hierarchy in normal execution with one
   application path and one acyclic gradient record. Existing operation
   inspection entry points remain thin compatibility adapters.

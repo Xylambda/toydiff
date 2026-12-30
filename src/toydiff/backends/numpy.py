@@ -1,4 +1,4 @@
-"""NumPy-owned CPU storage and optional SciPy numerical kernels."""
+"""Store arrays and run operations with NumPy and SciPy."""
 
 from __future__ import annotations
 
@@ -11,20 +11,19 @@ from toydiff.dtypes import DType, as_dtype
 
 
 class NumPyBackend:
-    """Reference eager backend; NumPy and SciPy stay inside this adapter."""
+    """Store CPU arrays in NumPy and use SciPy for selected functions."""
 
     name = "numpy"
 
     def __init__(self) -> None:
-        """Bind native kernels once rather than branching in public operations."""
+        """Bind backend functions once rather than branching in public operations."""
         self._dtypes: dict[np.dtype, DType] = {
             np.dtype(kind.value): kind for kind in DType
         }
         names = (
             "add multiply divide power negative exp log sin cos tan tanh "
             "absolute sign maximum minimum equal greater greater_equal less "
-            "less_equal where sum mean max min std reshape transpose "
-            "broadcast_to matmul full empty"
+            "less_equal where sum mean max min std matmul full empty"
         ).split()
         self.kernels: dict[str, Callable[..., Any]] = {
             name: getattr(np, name) for name in names
@@ -44,25 +43,22 @@ class NumPyBackend:
         )
 
     def array(self, value: Any, dtype: DType, copy: bool = True) -> np.ndarray:
-        """Create independent storage with the requested portable dtype.
+        """Create independent storage with the requested dtype.
 
         Parameters
         ----------
         value : object
-            Tensor, array-like, or scalar values accepted by the owning
-            backend.
+            Tensor, array, or number to copy.
         dtype : DType
-            Portable scalar type of the native input or requested output.
+            Number type, such as "float32".
         copy : bool, optional
-            Create independent storage when True; otherwise reuse it when
-            possible.
+            Copy values when True; otherwise reuse storage if possible.
 
         Returns
         -------
         numpy.ndarray
-            Native buffer with the requested dtype. copy=True makes
-            independent storage; copy=False may reuse a compatible native
-            input.
+            Backend array with the requested dtype. copy=True makes independent
+            storage; copy=False may reuse a compatible native input.
         """
         return (
             np.array(value, dtype=dtype.value)
@@ -71,33 +67,32 @@ class NumPyBackend:
         )
 
     def shape(self, data: np.ndarray) -> tuple[int, ...]:
-        """Return native dimensions as a Python tuple.
+        """Return array shape as a Python tuple.
 
         Parameters
         ----------
         data : np.ndarray
-            Native buffer owned by this adapter.
+            Array stored by this backend.
 
         Returns
         -------
         tuple of int
-            Native dimensions as Python integers, with () for scalar
-            storage.
+            Array shape; () for a scalar.
         """
         return tuple(data.shape)
 
     def dtype(self, data: np.ndarray) -> DType:
-        """Translate native metadata into a portable dtype.
+        """Translate array shape and dtype into a dtype.
 
         Parameters
         ----------
         data : np.ndarray
-            Native buffer owned by this adapter.
+            Array stored by this backend.
 
         Returns
         -------
         DType
-            Portable dtype corresponding to the actual native buffer type.
+            Portable dtype corresponding to the actual backend array type.
         """
         kind = self._dtypes.get(data.dtype)
         return kind if kind is not None else as_dtype(data.dtype)
@@ -108,18 +103,19 @@ class NumPyBackend:
         Parameters
         ----------
         data : np.ndarray
-            Native buffer owned by this adapter.
+            Array stored by this backend.
 
         Returns
         -------
         numpy.ndarray
-            Independent native buffer with identical shape, dtype, and
-            values, and no native autograd connection.
+            Independent backend array with identical shape, dtype, and values,
+            and no PyTorch gradient tracking connection.
 
         Notes
         -----
         The copy preserves C or Fortran memory order. Gradient snapshots must
-        retain this layout to invert a forward reshape with order="A" correctly.
+        retain this layout to invert a forward reshape with order="A"
+        correctly.
         """
         return np.asarray(data).copy(order="K")
 
@@ -129,11 +125,9 @@ class NumPyBackend:
         Parameters
         ----------
         left : object
-            Native operand buffer on this adapter; no host conversion is
-            performed.
+            Array stored by this backend.
         right : object
-            Native operand buffer on this adapter; no host conversion is
-            performed.
+            Array stored by this backend.
 
         Returns
         -------
@@ -165,15 +159,15 @@ class NumPyBackend:
         Parameters
         ----------
         destination : object
-            Existing native buffer to update in place.
+            Array to update.
         source : object
-            Native values with shape and dtype compatible with the destination.
+            Values to copy into destination.
 
         Returns
         -------
         None
-            Copies source values into destination storage without replacing
-            its native buffer.
+            Copies source values into destination storage without replacing its
+            backend array.
         """
         destination[...] = source
 
@@ -183,13 +177,13 @@ class NumPyBackend:
         Parameters
         ----------
         data : np.ndarray
-            Native buffer owned by this adapter.
+            Array stored by this backend.
 
         Returns
         -------
         numpy.ndarray
-            Writable CPU NumPy view sharing the native buffer storage. This
-            explicit interoperability path may import NumPy.
+            Writable CPU NumPy view sharing the backend array storage. This
+            conversion path may import NumPy.
         """
         return data
 
@@ -199,56 +193,55 @@ class NumPyBackend:
         Parameters
         ----------
         data : np.ndarray
-            Native buffer owned by this adapter.
+            Array stored by this backend.
 
         Returns
         -------
         bool, int, float, or list
-            Python scalar or nested lists with the native buffer values;
-            edits to exported lists do not alter storage.
+            Python scalar or nested lists with the backend array values; edits
+            to exported lists do not alter storage.
         """
         return data.tolist()
 
     def lookup(
         self, operation: str, dtype: DType, attributes: dict[str, Any]
     ) -> Callable[..., Any] | None:
-        """Look up native support without converting data to another backend.
+        """Find a function for this operation.
 
         Parameters
         ----------
         operation : str
-            Logical operation name used to select a kernel and gradient rule.
+            Operation name, such as "add".
         dtype : DType
-            Portable scalar type of the native input or requested output.
+            Number type, such as "float32".
         attributes : dict of str to object
-            Operation-specific options such as axes, shapes, or indices.
+            Operation options.
 
         Returns
         -------
         callable or None
-            Native callable, or None when this adapter does not provide the
-            requested operation. The engine decides whether a decomposition
-            exists.
+            Function, or None when this backend does not provide the requested
+            operation. The engine decides whether a calculation from simpler
+            operations exists.
         """
         return self.kernels.get(operation)
 
     def setitem(self, data: np.ndarray, key: Any, value: Any) -> None:
-        """Assign selected native values without exporting the buffer.
+        """Assign selected array values without exporting the buffer.
 
         Parameters
         ----------
         data : np.ndarray
-            Native buffer owned by this adapter.
+            Array stored by this backend.
         key : object
-            Index, slice, or tuple of indices supported by the owning backend.
+            Index, slice, or tuple accepted by the backend.
         value : object
-            Tensor, array-like, or scalar values accepted by the owning
-            backend.
+            Tensor, array, or number to copy.
 
         Returns
         -------
         None
-            Writes values into the selected native buffer positions.
+            Writes values into the selected backend array positions.
         """
         data[key] = value
 
@@ -258,15 +251,15 @@ class NumPyBackend:
         Parameters
         ----------
         data : np.ndarray
-            Native buffer owned by this adapter.
+            Array stored by this backend.
         key : object
-            Index, slice, or tuple of indices supported by the owning backend.
+            Index, slice, or tuple accepted by the backend.
 
         Returns
         -------
         numpy.ndarray
-            Selected values copied into independent native storage; the
-            input and output cannot be edited through each other.
+            Selected values copied into independent array storage; the input
+            and output cannot be edited through each other.
         """
         return np.asarray(data[key]).copy()
 
@@ -282,20 +275,21 @@ class NumPyBackend:
         Parameters
         ----------
         data : np.ndarray
-            Native buffer owned by this adapter.
+            Array stored by this backend.
         newshape : int or tuple[int, ...]
             Output dimensions; one dimension may be -1 to infer its size.
         order : str, optional
             Traversal order: C for row-major, F for column-major, A for native
             order.
         like : numpy.ndarray or None, optional
-            Original forward buffer whose layout resolves order A during backward.
-            Only its layout is inspected; its numerical values are not used.
+            Original forward buffer whose layout resolves order A during
+            backward. Only its layout is inspected; its numerical values are
+            not used.
 
         Returns
         -------
         numpy.ndarray
-            Independent native buffer with the requested dimensions and
+            Independent backend array with the requested dimensions and
             traversal order.
         """
         if order == "A" and like is not None:
@@ -311,29 +305,29 @@ class NumPyBackend:
         Parameters
         ----------
         data : np.ndarray
-            Native buffer owned by this adapter.
+            Array stored by this backend.
         axes : tuple[int, ...] or None, optional
             Axis permutation; None reverses all dimensions.
 
         Returns
         -------
         numpy.ndarray
-            Independent native buffer with the requested axis permutation;
-            None reverses all axes.
+            Independent backend array with the requested axis permutation; None
+            reverses all axes.
         """
         return np.transpose(data, axes).copy()
 
     def broadcast_to(
         self, data: np.ndarray, shape: tuple[int, ...]
     ) -> np.ndarray:
-        """Materialize the broadcast result for safe writable interoperability.
+        """Materialize the broadcast result for safe writable conversion.
 
         Parameters
         ----------
         data : np.ndarray
-            Native buffer owned by this adapter.
+            Array stored by this backend.
         shape : tuple[int, ...]
-            Requested native buffer dimensions.
+            Requested backend array dimensions.
 
         Returns
         -------
@@ -351,17 +345,17 @@ class NumPyBackend:
         Parameters
         ----------
         gradient : np.ndarray
-            Native output sensitivity to scatter into the input shape.
+            Gradient arriving from the result.
         shape : tuple[int, ...]
-            Requested native buffer dimensions.
+            Requested backend array dimensions.
         key : object
-            Index, slice, or tuple of indices supported by the owning backend.
+            Index, slice, or tuple accepted by the backend.
 
         Returns
         -------
         numpy.ndarray
-            Zero-initialized input-shaped buffer with all selected
-            sensitivities added. Repeated indices contribute repeatedly.
+            Zero-initialized input-shaped buffer with all selected gradients
+            added. Repeated indices contribute repeatedly.
         """
         output: np.ndarray = np.zeros(shape, dtype=gradient.dtype)
         np.add.at(output, key, gradient)
@@ -379,19 +373,19 @@ class NumPyBackend:
         Parameters
         ----------
         shape : tuple[int, ...]
-            Requested native buffer dimensions.
+            Requested backend array dimensions.
         low : float, optional
             Inclusive lower bound of the uniform distribution.
         high : float, optional
             Exclusive upper bound of the uniform distribution.
         dtype : str, optional
-            Portable scalar type of the native input or requested output.
+            Number type, such as "float32".
 
         Returns
         -------
         numpy.ndarray
-            Native buffer of uniform samples in [low, high), in the
-            requested dimensions and dtype.
+            Backend array of uniform samples in [low, high), in the requested
+            dimensions and dtype.
         """
         return np.asarray(np.random.uniform(low, high, shape), dtype=dtype)
 
@@ -403,27 +397,26 @@ class NumPyBackend:
         Parameters
         ----------
         shape : tuple[int, ...]
-            Requested native buffer dimensions.
+            Requested backend array dimensions.
         dtype : str, optional
-            Portable scalar type of the native input or requested output.
+            Number type, such as "float32".
 
         Returns
         -------
         numpy.ndarray
-            Native buffer of independent standard normal samples in the
+            Backend array of independent standard normal samples in the
             requested dimensions and dtype.
         """
         return np.asarray(np.random.standard_normal(shape), dtype=dtype)
 
 
 def create_backend() -> NumPyBackend:
-    """Create the reference backend lazily.
+    """Create this backend when first requested.
 
     Returns
     -------
     NumPyBackend
-        New adapter instance with native dtype mappings and kernel
-        lookup table initialized. Selection caches this instance when
-        first requested.
+        New backend instance with dtype mappings and kernel lookup table
+        initialized. Selection caches this instance when first requested.
     """
     return NumPyBackend()
