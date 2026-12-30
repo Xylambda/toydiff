@@ -11,6 +11,7 @@
 *.so
 *.spec
 *~
+*skills/
 .Python
 .cache
 .coverage
@@ -35,6 +36,7 @@
 .spyproject
 .tox
 /site
+*profiling/profs/
 MANIFEST
 __pycache__/
 build/

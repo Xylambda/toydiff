@@ -88,6 +88,10 @@ def parse_arguments(argv=None):
         help="minimum measured seconds per backend and case",
     )
     parser.add_argument("--threads", type=positive_integer, default=1)
+    parser.add_argument(
+        "--backend", choices=("numpy", "torch"), default="numpy"
+    )
+    parser.add_argument("--plot", type=Path, help="optional comparison image")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--csv", type=Path, help="optional output CSV path")
     return parser.parse_args(argv)
@@ -106,7 +110,7 @@ def configure_threads(threads):
         os.environ[name] = str(threads)
 
 
-def make_case(size, operation, phase, seed):
+def make_case(size, operation, phase, seed, backend="numpy"):
     """Prepare independent inputs, timed callables, and a correctness check.
 
     Parameters
@@ -138,14 +142,17 @@ def make_case(size, operation, phase, seed):
         for _ in range(2)
     ]
     tracking = phase == "training"
-    toy_inputs = [tdf.Tensor(data, track_gradient=tracking) for data in arrays]
+    toy_inputs = [
+        tdf.Tensor(data, track_gradient=tracking, backend=backend)
+        for data in arrays
+    ]
     torch_inputs = [
         torch.tensor(data, device="cpu", requires_grad=tracking)
         for data in arrays
     ]
     toy_operation = getattr(tdf, operation)
     torch_operation = getattr(torch, operation)
-    toy_gradient = tdf.ones((size, size))
+    toy_gradient = tdf.ones((size, size), backend=backend)
     torch_gradient = torch.ones((size, size), device="cpu")
 
     def run_toydiff():
@@ -197,7 +204,9 @@ def measure_case(size, operation, phase, args):
     """Validate a case, warm up both backends, and report median timings."""
     from torch.utils.benchmark import Timer
 
-    runners, validate = make_case(size, operation, phase, args.seed)
+    runners, validate = make_case(
+        size, operation, phase, args.seed, args.backend
+    )
     validate()
     measurements = {}
 
@@ -234,6 +243,69 @@ def save_csv(path, rows):
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
+
+
+def plot_results(path, rows, backend):
+    """Plot elapsed time against matrix size.
+
+    Parameters
+    ----------
+    path : Path
+        Image destination.
+    rows : list of dict
+        Benchmark measurements in milliseconds.
+    backend : str
+        Toydiff storage backend.
+
+    Returns
+    -------
+    None
+        Save the figure to path.
+    """
+    import matplotlib.pyplot as plt
+
+    with plt.rc_context(
+        {
+            "font.family": "serif",
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "font.size": 11,
+        }
+    ):
+        figure, axes = plt.subplots(
+            2, 2, figsize=(10, 7), constrained_layout=True
+        )
+        for axis, (operation, phase) in zip(
+            axes.flat, ((op, mode) for op in OPERATIONS for mode in PHASES)
+        ):
+            selected = [
+                r
+                for r in rows
+                if r["operation"] == operation and r["phase"] == phase
+            ]
+            for key, label, color in [
+                ("toydiff_ms", f"Toydiff ({backend})", "#245681"),
+                ("pytorch_ms", "PyTorch", "#ab493d"),
+            ]:
+                axis.plot(
+                    [r["n"] for r in selected],
+                    [r[key] for r in selected],
+                    "o-",
+                    label=label,
+                    color=color,
+                    linewidth=1.5,
+                )
+            axis.set(
+                title=f"{operation.capitalize()} — {phase}",
+                xlabel="Matrix side length n",
+                ylabel="Median time (ms)",
+                yscale="log",
+            )
+            axis.grid(alpha=0.25, which="both", linewidth=0.5)
+            axis.legend(frameon=False, fontsize=9)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        figure.savefig(path, dpi=180)
+        plt.close(figure)
 
 
 def main(argv=None):
@@ -276,6 +348,9 @@ def main(argv=None):
                     f"{row['ratio']:8.2f}x",
                     flush=True,
                 )
+
+    if args.plot is not None:
+        plot_results(args.plot, rows, args.backend)
 
     if args.csv is not None:
         save_csv(args.csv, rows)

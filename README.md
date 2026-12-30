@@ -1,109 +1,113 @@
 # Toydiff
 
-`toydiff` is a simple automatic differentiation library that I created to wrap
-my head around how autodiff works. It is built using NumPy and SciPy and it has
-been tested using PyTorch as a reference.
+Toydiff is a small Python library for learning how automatic differentiation
+works. It handles arrays, calculates derivatives, and trains simple neural
+networks. NumPy stores the values by default; PyTorch is also supported.
 
-The libray is very versatile, and can be used to create and train neural
-networks (WIP, only linear layers for now).
+## Install
 
-## Installation
-Normal user:
-```bash
-git clone https://github.com/Xylambda/toydiff.git
-pip install toydiff/.
-```
-
-Developer:
 ```bash
 git clone https://github.com/Xylambda/toydiff.git
 cd toydiff
+pip install .
+```
+
+For development:
+
+```bash
 uv sync --all-extras
 source .venv/bin/activate
 ```
 
-## Tests
-To run test, you must install the library as a `developer`.
+## First calculation
+
+```python
+import toydiff as tdf
+
+with tdf.use_backend("numpy"):
+    x = tdf.Tensor([2.0, 3.0], track_gradient=True)
+    loss = (x * x).sum()
+    loss.backward()
+    print(loss.tolist())        # 13.0
+    print(x.gradient.tolist())  # [4.0, 6.0]
+```
+
+The result is `2² + 3²`. Its derivative is `2x`, giving `[4, 6]`.
+Gradients add up across calls. Use `x.zero_grad()` to clear them.
+
+## Choose a backend
+
+A backend is the library that stores arrays and runs their numerical work.
+To use PyTorch, install `pip install '.[torch]'` and change the context to
+`tdf.use_backend("torch")`. Toydiff calculates gradients in both cases.
+
+Existing tensors keep their backend. Use `x.to_backend("torch")` to copy one
+to another backend. The copy starts a new calculation history.
+
+## Train a model
+
+The [linear regression example](examples/backend_example.py) learns `y = 2x + 1`:
 
 ```bash
-cd toydiff/
-pytest -v tests/
+python examples/backend_example.py --backend numpy
+python examples/backend_example.py --backend torch
 ```
 
-## Differentiable operations
-The use is almost the same as the one you would expect from PyTorch:
+See the [usage guide](docs/usage.rst) for the training loop and the
+[design guide](docs/design.rst) for how Toydiff works.
 
-```python
->>> import toydiff as tdf
->>> # use `track_gradient=True` to allow backward to fill the gradients
->>> a = tdf.random.rand((3,3), track_gradient=True)
->>> b = tdf.random.rand((3,3), track_gradient=True)
->>> c = tdf.matmul(a, b)
->>> d = tdf.log(c)
->>> e = tdf.sum(d)
+## Documentation and checks
+
+```bash
+sphinx-build -W -b html docs docs/_build/html
+pytest -q
+black -l 79 --check src tests examples/*.py
+ruff check src tests examples/*.py
+unref check
 ```
 
-Variable `e` is a Tensor that allows to backpropagate:
-```python
->>> e
-Tensor(0.22356361, dtype=float32, backward_fn=<Sum(ReduceOp).Backward>)
->>> e.backward()  # can pass a gradient tensor too if needed
->>> a.gradient
-Tensor([[0.7647713, 2.643686 , 3.2196524],
-       [0.4147661, 1.494362 , 1.8254415],
-       [0.5436615, 1.9049336, 2.524307 ]], dtype=float32, track_gradient=False)
+Open `docs/_build/html/index.html` to read the guide and API reference,
+including equations and examples. Generated HTML is ignored by Git.
+
+## Benchmarks
+
+Install plotting tools with `pip install '.[profile,test]'`.
+
+```bash
+python examples/speed_test.py --backend numpy --csv /tmp/numpy.csv --plot assets/benchmark-numpy.png
+python examples/speed_test.py --backend torch --csv /tmp/torch.csv --plot assets/benchmark-torch.png
+python profiling/ops.py --backend numpy --operation add --size 512
 ```
 
-The library tracks intermediate gradients by default, without needing to
-perform extra steps to do so:
+Forward measures calculation alone. Training includes clearing gradients,
+forward, and backward. Both sides use identical CPU float32 inputs, one
+requested thread, seed zero, warmup, and repeated median measurements
+(`--min-run-time 0.2`). Input creation and correctness checks are not timed.
+Plots use logarithmic time axes. Lower is faster.
 
-```python
->>> c.gradient
-Tensor([[1.1955129 , 1.6154591 , 1.1438175 ],
-       [0.7210128 , 0.91004455, 0.60389584],
-       [0.83467734, 1.4432425 , 0.75835925]], dtype=float32, track_gradient=False)
-```
+### NumPy storage
 
-## Neural networks (WIP)
+![Toydiff with NumPy versus PyTorch](assets/benchmark-numpy.png)
 
-The module `nn` contains all necessary functionality to create and optimize
-basic neural networks:
+### PyTorch storage
 
-```python
-import numpy as np
-import toydiff as tdf
-from toydiff.nn.blocks import Linear
-from toydiff.nn.optim import SGD
-from toydiff.nn.functional import mse_loss
+![Toydiff with PyTorch storage versus PyTorch](assets/benchmark-torch.png)
 
-# generate data
-x = np.arange(-1, 1, 0.01).reshape(-1,1)
-y = 2 * x + np.random.normal(size=(len(x), 1), scale=0.3)
+Reference run: macOS ARM64, Python 3.12.13, NumPy 2.6.0, PyTorch 2.16.0.
+Timings vary with machine load. Matplotlib is only needed to draw plots.
 
-# create model
-model = Linear(1, 1, bias=False)
+### Where the time goes
 
-# wrap your data in Tensors with `track_gradient=True`
-feat = tdf.Tensor(X, track_gradient=True)
-labels = tdf.Tensor(y, track_gradient=True)
+The main cost is checking saved arrays for edits before backward. In a
+100-iteration profile of size-512 addition, these checks took 63 of 83 ms
+with NumPy storage and 159 of 184 ms with PyTorch storage. Array copies
+added about 10 and 14 ms respectively. These nested profile times overlap;
+profiling also adds overhead, so use the plots for speed comparisons.
 
-# pass model to optimizer
-optimizer = SGD(model)
+Changing storage to PyTorch keeps Toydiff's checks, copies, and Python
+bookkeeping. It does not use PyTorch's backward engine. That is why the
+PyTorch backend does not remove the slowdown. Direct PyTorch is the
+reference line in both plots. The profiler measures that loop too.
 
-# build train loop
-losses = []
-n_epochs = 15_000
-for i in range(n_epochs):
-    # zero grads if you do not want to accumulate gradients
-    optimizer.zero_grad()
-
-    # forward pass, loss and backward pass
-    out = model(feat)
-    loss = mse_loss(out, labels)  # minimize sum of square differences
-    loss.backward()
-
-    # use gradients to update parameters
-    optimizer.step()
-    
-    losses.append(loss.value)
-```
+A useful next optimization is cheaper mutation detection. Simply removing
+checks would lose the safety guarantees tested by the library.

@@ -1,56 +1,79 @@
-"""Initializers that preserve a tensor's shape, dtype, and storage."""
+"""Fill model weights before training."""
 
-import numpy as np
+from __future__ import annotations
+
+from math import prod, sqrt
 
 from toydiff.core import Tensor
+from toydiff.ops import _factory
 
 __all__ = ["kaiming_uniform"]
 
 
 def kaiming_uniform(tensor: Tensor, gain: float = 1) -> None:
-    """Fill a tensor with Kaiming uniform values using its full input fan.
+    r"""Fill weights with uniformly sampled values.
 
     Parameters
     ----------
     tensor : Tensor
-        Floating-point weights to initialize in place. Matrix and convolution
-        layouts use the second dimension and all spatial dimensions as fan-in.
-        The one-dimensional extension uses a fan-in of one.
+        Matrix or convolution weights; the vector extension uses fan-in one.
     gain : float, optional
-        Nonnegative gain; use sqrt(2) for ReLU layers.
+        Nonnegative scale; sqrt(2) is appropriate for ReLU layers.
+
+    Returns
+    -------
+    None
+        Fills the supplied tensor in place while preserving its object
+        identity, storage, and dtype.
 
     Raises
     ------
     ValueError
-        If the gain is negative or the tensor is scalar.
+        If gain is negative or NaN, or tensor has no dimensions.
     TypeError
-        If the tensor does not contain floating-point values.
+        If the tensor dtype is not floating-point.
 
     Notes
     -----
-    Samples come from Uniform(-b, b), where
-    b = sqrt(3) * gain / sqrt(fan_in).
-    A uniform distribution on this interval has variance b**2 / 3,
-    so the weight variance is gain**2 / fan_in. For ReLU, gain=sqrt(2)
-    gives variance 2 / fan_in to compensate for discarding negative
-    activations under the usual independent, centered-input assumptions.
-    For shape (out, in, spatial...), fan_in is in * product(spatial).
-    The one-dimensional extension uses fan_in=1. Filling the existing
-    storage preserves the tensor dtype and gradient-tracking setting.
-    """
+    .. math::
 
+        W\sim\mathcal U(-b,b),\quad
+        b=\frac{\sqrt3\,\mathrm{gain}}{\sqrt{\mathrm{fan}_{in}}},\quad
+        \operatorname{Var}(W)=\frac{\mathrm{gain}^2}{\mathrm{fan}_{in}}.
+
+    fan-in is the number of inputs to one output, including spatial positions
+    for convolution weights. gain=sqrt(2) is useful before ReLU, which removes
+    negative values. A vector uses fan-in one. Empty tensors are unchanged;
+    scalars are rejected.
+
+    Examples
+    --------
+    >>> weights = Tensor([[0.0, 0.0]], track_gradient=True)
+    >>> kaiming_uniform(weights, gain=0)
+    >>> weights.tolist() == [[0.0, 0.0]]
+    True
+    """
     if not gain >= 0 or tensor.ndim == 0:
         raise ValueError(
             "Gain must be nonnegative and weights must have dimensions"
         )
 
-    if not np.issubdtype(tensor.dtype, np.floating):
+    if not tensor.dtype.floating:
         raise TypeError("Initialization requires a floating-point tensor")
 
-    fan = int(np.prod(tensor.shape[1:])) if tensor.ndim > 1 else 1
+    fan: int = prod(tensor.shape[1:]) if tensor.ndim > 1 else 1
 
     if fan == 0 or tensor.size == 0:
         return
 
-    bound = np.sqrt(3) * gain / np.sqrt(fan)
-    tensor.value[...] = np.random.uniform(-bound, bound, tensor.shape)
+    bound: float = sqrt(3) * gain / sqrt(fan)
+    samples: Tensor = _factory(
+        "uniform",
+        tensor.shape,
+        tensor.dtype,
+        False,
+        tensor.backend,
+        low=-bound,
+        high=bound,
+    )
+    tensor.assign(samples)

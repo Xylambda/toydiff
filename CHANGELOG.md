@@ -7,9 +7,32 @@ versioning history and are retained for reference.
 
 ### Added
 
+- Optional Matplotlib benchmark plots for both storage backends, plus profiling
+  of matching Toydiff and direct PyTorch training loops.
+
+- A short usage guide, a design guide, and separate Sphinx API pages. Build
+  their HTML in `docs/_build/html/`, which Git ignores.
+- `unref` in the development environment, with a check documented in the
+  README and agent guide. Its public-method exceptions are limited to Tensor.
+- 319 additional audit cases, bringing the suite to 1,018 tests, covering
+  multi-backend regressions for empty normalization, low precision,
+  dtype promotion, indexing, gradient lifecycle, and optimizer preflight.
+- Complete result and yield descriptions for public APIs and internal helpers,
+  with explanations of shape rules, ownership, mutation, and gradient flow,
+  plus executable docstring examples.
+- A runnable backend training example, explicit backend settings in README
+  examples, complete function parameter descriptions, and type annotations
+  for function signatures, tensor state, and numerical intermediates.
+- A portable dtype/storage contract, lazy backend selection, and independent
+  NumPy and PyTorch CPU adapters. The engine owns derivatives on both.
+- Shared native-or-composed dispatch for mean, standard deviation, sigmoid,
+  softmax, and log-softmax, with one gradient rule per logical operation.
+- Sphinx API configuration with rendered `.. math::` equations and inline
+  math, plus README benchmark results and backend usage/contracts.
+
 - Expanded the suite to 699 repeatable cases comparing library values and
   gradients with PyTorch, including a complete training loop. All cases
-  pass, with 98.39% statement coverage and 97.13% branch coverage.
+  pass. They remain unchanged during the backend migration.
 - Coverage for tensor behavior, broadcasting, reductions, neural network
   layers, losses, optimizers, initialization, and supporting utilities.
 - Agent instructions to keep this changelog current and create Markdown
@@ -23,6 +46,25 @@ versioning history and are retained for reference.
   initializers, covering formulas, gradients, shapes, and edge conventions.
 
 ### Fixed
+
+- Float16 reductions and normalization use float32 working values, preserving
+  float16 results and gradients without overflowing large sample counts.
+- Empty softmax/log-softmax groups, exhausted standard-deviation divisors,
+  zero-base exponent gradients, and NaN extrema follow explicit conventions.
+- Boolean/numerical scalar promotion, Tensor mask and repeated indexing,
+  reversed and non-native-endian host arrays, and integer index assignment.
+- Automatic reshape-order gradients retain the original forward memory layout.
+- Non-leaf tracking changes and ambiguous tensor truth values are rejected;
+  leaf tracking choices are captured when graph edges are created.
+- Backward validates mutations, including signed zeros, before accumulating
+  any gradients; replacing shape or dtype clears incompatible stored gradients.
+- SGD validates all gradients, storage ownership, and momentum shapes before
+  updating any parameters or optimizer state.
+- Integer and boolean gradient tracking is rejected before differentiation.
+  Legacy value replacement reads dtype/shape from actual storage.
+- Shape errors and empty-reduction validation are consistent across adapters.
+- Mutable index and permutation arguments are captured for backward, so
+  later caller edits cannot change the forward calculation's derivative.
 
 - Gradient tracking for constants and inactive branches, repeated backward
   accumulation, and derivatives of fixed powers at negative or zero bases.
@@ -46,6 +88,27 @@ versioning history and are retained for reference.
   dtypes without relaxing numerical tolerances.
 
 ### Changed
+
+- Shortened the README and docstrings, keeping parameters, results, math,
+  and examples while replacing dense internal language.
+- Reused the normal operation path for `where`, simplified backward and SGD
+  loops, and removed a duplicate gradient helper and unused backend setup.
+- Removed unused model training state and redundant exception constructors;
+  exceptions use Python's standard message handling.
+- Replaced the operation inheritance hierarchy in normal execution with one
+  application path and one acyclic gradient record. Existing operation
+  inspection entry points remain thin compatibility adapters.
+- Moved numerical storage, kernels, random generation, and NumPy/SciPy
+  imports out of the engine, layers, optimizers, and initializers.
+- Tensor dtype metadata uses portable string enums; repr reports metadata
+  without forcing a host data export. Existing NumPy dtype inputs and legacy
+  factory defaults remain accepted.
+- Added explicit factory backend contexts and backend transfers. Transfers
+  create independent leaves; mixed-backend arithmetic never transfers data
+  silently. First-order eager CPU execution remains the supported model.
+- Copying a Tensor without an explicit backend preserves its storage owner,
+  even inside another factory context. Indexed writes now reject floating
+  values into integer storage, consistently with `assign()`.
 
 - NumPy inputs retain their dtype when `Tensor` has no explicit dtype;
   ordinary Python inputs and factory defaults use float32.

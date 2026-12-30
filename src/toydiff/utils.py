@@ -1,121 +1,107 @@
-"""
-Useful utilities for the use of toydiff.
-"""
+"""Walk calculation history and handle older array-based calls."""
 
-from typing import TYPE_CHECKING, List, Tuple
+from __future__ import annotations
 
-import numpy as np
-from numpy.typing import ArrayLike
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from toydiff.core import Tensor
 
-__all__ = ["topological_sort", "draw_graph", "gradient_collapse"]
 
-
-def topological_sort(last: "Tensor") -> List["Tensor"]:
-    """Topological sort of a graph.
-
-    Assumes `last` is a Tensor with accesible parents to traverse through.
+def topological_sort(last: Tensor) -> list[Tensor]:
+    """Return parents before their users without Python recursion limits.
 
     Parameters
     ----------
     last : Tensor
+        Final graph node.
 
     Returns
     -------
-    t_sort : list of Tensor
-        List containing the nodes sorted in topological order.
+    list of Tensor
+        Every reachable node once, with parents preceding their dependents.
+
+    Notes
+    -----
+    Use a stack rather than recursive calls, so long chains work. Include each
+    shared input once. The calculation must have no cycles.
+
+    Examples
+    --------
+    >>> from toydiff import Tensor
+    >>> x = Tensor([2.0], track_gradient=True)
+    >>> y = (x * x).sum()
+    >>> order = topological_sort(y)
+    >>> order[0] is x, order[-1] is y, len(order)
+    (True, True, 3)
     """
-    t_sort = []
-    visited = set()
+    ordered: list[Tensor] = []
+    visited: set[Tensor] = set()
+    pending: list[tuple[Tensor, bool]] = [(last, False)]
 
-    def _topological_sort(node):
-        """Visit each parent before its dependent node exactly once."""
-        if node not in visited:
+    while pending:
+        node, expanded = pending.pop()
+
+        if expanded:
+            ordered.append(node)
+        elif node not in visited:
             visited.add(node)
+            pending.append((node, True))
+            pending.extend(
+                (parent, False) for parent in reversed(node.parents or [])
+            )
 
-            if node.parents is not None:
-                for parent in node.parents:
-                    _topological_sort(parent)
-
-            t_sort.append(node)
-
-    _topological_sort(last)
-    return t_sort
+    return ordered
 
 
-def draw_graph(last_node: "Tensor"):
-    """Report that graph drawing is not implemented."""
-    raise NotImplementedError("Not implement func")
+def draw_graph(last_node: Tensor) -> None:
+    """Report that graph drawing is not implemented.
+
+    Parameters
+    ----------
+    last_node : Tensor
+        Final graph node that would be drawn.
+
+    Raises
+    ------
+    NotImplementedError
+        Always; this function is a placeholder for graph visualization.
+    """
+    raise NotImplementedError("Graph drawing is not implemented")
 
 
 def gradient_collapse(
-    data_a: ArrayLike,
-    data_b: ArrayLike,
-    gradient_a: ArrayLike,
-    gradient_b: ArrayLike,
-) -> Tuple[ArrayLike, ArrayLike]:
-    """Collapse gradient helper function.
+    data_a: Any, data_b: Any, gradient_a: Any, gradient_b: Any
+) -> tuple[Any, Any]:
+    """Return legacy NumPy gradients after summing broadcast repetitions.
 
-    When forward operation needed a broadcast of one of the arrays, the
-    gradient of the broadcast array needs to be adjusted to match the original
-    array shape.
-
-    See References to know the author of this code.
+    This is an explicit host-array conversion helper. The engine uses the same
+    shape rule directly on tensors, without exporting numerical data.
 
     Parameters
     ----------
-    data_a : numpy.ndarray
-    data_b : numpy.ndarray
-    gradient_a, gradient_b : numpy.ndarray
-        Uncollapsed contributions for the first and second operands.
+    data_a : object
+        First original host array; only its shape is inspected.
+    data_b : object
+        Second original host array; only its shape is inspected.
+    gradient_a : object
+        Host gradient to reduce to the first original array shape.
+    gradient_b : object
+        Host gradient to reduce to the second original array shape.
 
     Returns
     -------
-    grad_a : numpy.ndarray
-    grad_b : numpy.ndarray
-
-    References
-    ----------
-    .. [1] StackOverflow - More Pythonic Way to Compute derivatives of
-       broadcasting addition in numpy
-       https://stackoverflow.com/questions/45428696/more-pythonic-way-to-
-       compute-derivatives-of-broadcast-addition-in-numpy
+    tuple of numpy.ndarray
+        Two host gradients reduced to data_a.shape and data_b.shape
+        respectively; these are explicit NumPy exports.
     """
+    from toydiff.core import Tensor
+    from toydiff.ops import _sum_to_shape
+
     return (
-        _sum_to_shape(gradient_a, data_a.shape),
-        _sum_to_shape(gradient_b, data_b.shape),
+        _sum_to_shape(Tensor(gradient_a), data_a.shape).numpy(),
+        _sum_to_shape(Tensor(gradient_b), data_b.shape).numpy(),
     )
 
 
-def _sum_to_shape(gradient, shape):
-    """Sum broadcast dimensions to restore an original operand shape.
-
-    Parameters
-    ----------
-    gradient : numpy.ndarray
-        Gradient with expanded broadcast dimensions.
-    shape : tuple of int
-        Original operand shape.
-
-    Returns
-    -------
-    numpy.ndarray
-        Gradient reduced to the original operand dimensions.
-    """
-    values = np.asarray(gradient)
-
-    while values.ndim > len(shape):
-        values = values.sum(axis=0)
-
-    axes = tuple(
-        axis
-        for axis, size in enumerate(shape)
-        if size == 1 and values.shape[axis] != 1
-    )
-
-    if axes:
-        values = values.sum(axis=axes, keepdims=True)
-
-    return values.reshape(shape)
+__all__ = ["topological_sort", "draw_graph", "gradient_collapse"]

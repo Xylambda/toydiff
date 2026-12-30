@@ -1,80 +1,75 @@
 # Agent guide
 
-Toydiff is a NumPy/SciPy automatic differentiation library with basic neural
-network support. PyTorch provides independent reference values and gradients.
+Toydiff is a small CPU library for arrays, derivatives, and neural networks.
+NumPy/SciPy is the default backend; PyTorch is optional.
 
 ## Repository map
 
 | Path | Purpose |
 | --- | --- |
-| `src/toydiff/core.py` | Tensors, differentiable operations, and backward passes |
+| `src/toydiff/core.py` | Tensors and backward |
+| `src/toydiff/ops.py` | Operations and derivative rules |
+| `src/toydiff/{execution,dtypes}.py` | Backend calls and number types |
+| `src/toydiff/backends/` | NumPy and PyTorch array code |
 | `src/toydiff/nn/` | Layers, losses, initialization, and optimizers |
-| `src/toydiff/{random,utils,testing,exceptions}.py` | Supporting utilities |
-| `tests/` | Core, neural network, and supporting functionality tests |
-| `examples/`, `profiling/` | Examples, benchmarks, and performance tools |
-| `pyproject.toml` | Packaging, dependencies, and tool configuration |
-| `uv.lock`, `.python-version` | Locked dependencies and Python version |
-| `CHANGELOG.md` | Release history and unreleased changes |
+| `src/toydiff/{random,utils,testing,exceptions}.py` | Supporting code |
+| `tests/`, `examples/`, `profiling/` | Checks, examples, and timing tools |
+| `pyproject.toml`, `uv.lock` | Project settings and dependencies |
+| `docs/` | Sphinx usage guide, design guide, and API pages |
+| `docs/_build/html/` | Generated HTML; ignored by Git |
+| `CHANGELOG.md` | Unreleased changes and release history |
 
-## Scope and communication
+## Scope and language
 
-- Modify implementation code only when the user explicitly authorizes it.
-  Stay within the requested task; preserve unrelated user edits.
-- Create Markdown files only when explicitly requested. Report findings in
-  chat and update existing documentation where appropriate.
-- Update `CHANGELOG.md` for changes to behavior, public APIs, dependencies,
-  or meaningful tests. Add entries under `Unreleased` until a release.
-- Explain ideas in everyday language with the clarity of a science
-  communicator such as Carl Sagan. Define necessary technical terms.
-- Before development, run `uv sync --all-extras` if needed and activate
-  the environment with `source .venv/bin/activate`.
-- When an error is found, identify its root cause, inspect similar code,
-  and validate bad inputs or state near their origin. Add a regression
-  test. Fix the implementation when authorized; otherwise explain the
-  error and propose a fix.
+- Change implementation code only when the user asks. Preserve unrelated edits.
+- Create Markdown files only when requested. Put reports in chat.
+- Update the changelog for meaningful code, API, dependency, or test changes.
+- Write short sentences with familiar words. Explain necessary technical terms.
+  Teach with small examples. Keep internal details out of the README; explain
+  them in the design guide. Avoid repeated caveats and dense lists.
+- Activate the local environment: `source .venv/bin/activate`.
+  Install missing dependencies with `uv sync --all-extras --inexact`.
 
-## Code and explanations
+## Code and documentation
 
-- Write idiomatic Python following clean code and PEP 8 principles.
-- Prefer straightforward, readable code. Use more complex optimizations
-  only when measured performance makes them necessary.
-- Reuse suitable library functionality. Keep inheritance shallow and add
-  subclasses only when they serve the existing design.
-- Give each function one clear responsibility. Split long functions when
-  doing so produces understandable, independently meaningful steps.
-- Use NumPy-style docstrings for modules, classes, and functions. Include
-  examples when they clarify usage.
-- Document mathematical operations, layers, optimizers, and initializers
-  in docstring `Notes` sections. Explain the forward formula, derivatives
-  or update rule, symbols, axes/shapes, and important edge conventions.
-  Keep each explanation beside the implementation that owns the concept;
-  refer to it from wrappers instead of repeating it everywhere.
-- Start comments with lowercase text. Explain intent or high-level choices;
-  omit comments that merely repeat an obvious expression.
+- Keep the smallest clear implementation. Remove unused code, duplicate paths,
+  needless state, and unnecessary layers. Less code is better; do not hide
+  complexity in code generation or clever expressions to reduce line counts.
+- Use idiomatic Python and suitable library functions. Keep inheritance shallow.
+- Give functions one job. Split long functions when the pieces have clear roles.
+- Add types to signatures, stored state, and useful intermediate values.
+- Use NumPy-style docstrings. Describe parameters, returns or yields, and
+  relevant errors. Keep explanations short; include examples where helpful.
+- Explain math with `.. math::` and `:math:` in raw docstrings. Define symbols
+  and important shape or edge rules. Put each explanation beside its owner;
+  wrappers should refer to it rather than repeat it.
+- Start comments with lowercase text. Explain intent, not obvious expressions.
+- Keep array-library imports inside backends or explicit conversion/test helpers.
+  Backend functions must leave gradient calculation to Toydiff.
 
-## Formatting and validation
+## Checks
 
-- Separate independent logical steps with blank lines, especially adjacent
-  control-flow blocks. Keep related assignments together and keep `elif`,
-  `else`, `except`, and `finally` attached to their own statement.
-- Keep comprehensions on one line when readable within 79 characters;
-  otherwise use Black's normal multiline formatting.
-- Format changed Python files with `black -l 79 <paths>` and check them
-  with `ruff check <paths>`.
-- Use pytest to test changed behavior. Cover realistic inputs, edge cases,
-  and regressions; avoid tests that just repeat the implementation.
-- Run affected tests first, then the full suite when shared behavior changes.
-  Documentation-only edits need an accuracy and formatting review.
-- For benchmarks, compare equivalent inputs, dtypes, devices, tracking,
-  and thread settings. Warm up before timing, report repeated measurements,
-  and state which preparation and computation steps are timed.
-- Report completed checks, failures, and checks that could not be run.
+- Format with `black -l 79 <paths>` and run `ruff check <paths>`.
+- Run `unref check`. Review each finding before deleting code. Public methods
+  can have callers outside this repo; keep any needed exceptions narrow.
+- Use pytest for behavior and regression checks. Avoid tests that repeat code.
+- When a bug appears, find its cause, check for similar cases, and catch invalid
+  inputs early. Add a useful regression test and fix the code when authorized.
+- Keep existing tests unchanged during internal refactors unless the public API
+  changes. Run affected tests, then the full suite for shared code changes.
+- Build docs with `sphinx-build -W -b html docs docs/_build/html`.
+  Check that examples run and equations render. Never commit generated HTML.
+- After implementation or profiling changes, rerun benchmarks and update the
+  README plot and its reference settings. Keep Matplotlib optional.
+- Compare equivalent inputs, dtypes, devices, tracking, and thread settings in
+  benchmarks. Warm up, repeat measurements, and explain what is timed.
+- Report completed checks, failures, and checks that could not run.
 
 ## Commits and pull requests
 
-- Commit and push when requested; do not merge without authorization.
-- After pushing, provide the commit identifier, branch/merge link, and a
-  ready-to-use pull request title and message in chat.
-- Describe the full branch change relative to the target branch. Include
-  the problem, resulting behavior, validation, and material limitations.
-  Do not create a Markdown file just to hold the pull request message.
+- Commit and push when asked. Do not merge without permission.
+- Prefix titles with a tag: `ENH:`, `BUG:`, `DOC:`, `TST:`, `DISC:`, or `WIP:`.
+- Use bullet points in PR messages, grouped under short sections when useful.
+  Describe the full branch change, checks, and important limits.
+- After pushing, give the commit ID, review link, PR title, and a ready-to-use
+  message in chat. Do not create a Markdown file just for the PR message.

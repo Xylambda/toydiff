@@ -1,10 +1,9 @@
-"""Differentiable activations and losses with stable numerical formulas."""
+"""Activations and loss functions."""
 
-import numpy as np
-from scipy.special import log_softmax as scipy_log_softmax
-from scipy.special import softmax as scipy_softmax
+from __future__ import annotations
 
-from toydiff.core import OperationRunner, Tensor, UnaryOp
+from toydiff.core import Tensor
+from toydiff.ops import apply, where
 
 __all__ = [
     "relu",
@@ -19,166 +18,237 @@ __all__ = [
 ]
 
 
-class _ReLU(UnaryOp):
-    """Rectification with the PyTorch convention of zero derivative at zero.
+def relu(tensor: Tensor) -> Tensor:
+    r"""Rectify values with a zero derivative at the origin.
+
+    Parameters
+    ----------
+    tensor : Tensor
+        Input scores or activation values.
+
+    Returns
+    -------
+    Tensor
+        Input-shaped activations with negative values replaced by zero. The
+        derivative at zero is defined as zero.
 
     Notes
     -----
-    For y = max(x, 0), backward is G for x > 0 and zero for x <= 0.
-    Choosing zero at the origin matches PyTorch ReLU and differs from
-    splitting the gradient at an elementwise maximum tie.
+    .. math::
+
+        y=\max(x,0),\qquad \bar x=G\,\mathbf{1}_{x>0}.
+
+    Selection, rather than a maximum tie, preserves the zero convention.
+
+    Examples
+    --------
+    >>> relu(Tensor([-1.0, 0.0, 2.0])).tolist()
+    [0.0, 0.0, 2.0]
     """
-
-    def forward(self):
-        """Replace negative values with zero."""
-        return Tensor(
-            np.maximum(self.get_value(), 0),
-            parents=self.parents,
-            is_leaf=False,
-            track_gradient=self.track_gradient,
-            op_name="ReLU(UnaryOp)",
-        )
-
-    def backward(self, gradient=None):
-        """Pass gradients only through strictly positive values."""
-        self._set_gradients(Tensor((self.get_value() > 0) * gradient.numpy()))
+    return where(tensor > 0, tensor, 0)
 
 
-class _Tanh(UnaryOp):
-    """Hyperbolic tangent without overflowing intermediate exponentials.
+def sigmoid(tensor: Tensor) -> Tensor:
+    r"""Evaluate :math:`(1+e^{-x})^{-1}`; see the shared sigmoid rule.
 
-    Notes
-    -----
-    For y = tanh(x), backward is G * (1 - y**2). The stable NumPy
-    primitive keeps y in [-1, 1] even where a quotient of exponentials
-    would overflow. The derivative approaches zero in saturated regions.
+    Parameters
+    ----------
+    tensor : Tensor
+        Input scores or activation values.
+
+    Returns
+    -------
+    Tensor
+        Probabilities between zero and one with the input shape. Finite extreme
+        inputs use a stable evaluation.
     """
-
-    def forward(self):
-        """Compute NumPy's stable hyperbolic tangent."""
-        return Tensor(
-            np.tanh(self.get_value()),
-            parents=self.parents,
-            is_leaf=False,
-            track_gradient=self.track_gradient,
-            op_name="Tanh(UnaryOp)",
-        )
-
-    def backward(self, gradient=None):
-        """Differentiate using the retained finite forward result."""
-        self._set_gradients(
-            Tensor((1 - self.out.numpy() ** 2) * gradient.numpy())
-        )
-
-
-class _NormalizedExponential(UnaryOp):
-    """Stable softmax and log-softmax with an explicit normalization axis.
-
-    Notes
-    -----
-    For each normalization group, p_i = exp(x_i - m) / sum_j exp(x_j - m),
-    where m is its largest score. Subtracting m preserves probabilities
-    while avoiding overflow. The log form is
-    l_i = x_i - m - log(sum_j exp(x_j - m)).
-    Softmax backward is p_i * (G_i - sum_j G_j * p_j).
-    Log-softmax backward is G_i - p_i * sum_j G_j.
-    Every sum uses the normalization axes and retains dimensions for
-    broadcasting. With axis=None, one group contains the whole array.
-    """
-
-    def forward(self, axis=None, logarithmic=False):
-        """Use SciPy's stable implementation without changing output shape."""
-        self.axis = axis
-        self.logarithmic = logarithmic
-        function = scipy_log_softmax if logarithmic else scipy_softmax
-        return Tensor(
-            function(self.get_value(), axis=axis),
-            parents=self.parents,
-            is_leaf=False,
-            track_gradient=self.track_gradient,
-            op_name="NormalizedExponential(UnaryOp)",
-        )
-
-    def backward(self, gradient=None):
-        """Differentiate normalization without constructing a dense Jacobian."""
-        incoming = gradient.numpy()
-        values = self.out.numpy()
-
-        if self.logarithmic:
-            total = incoming.sum(axis=self.axis, keepdims=True)
-            result = incoming - np.exp(values) * total
-        else:
-            total = (incoming * values).sum(axis=self.axis, keepdims=True)
-            result = values * (incoming - total)
-
-        self._set_gradients(Tensor(result))
-
-
-def relu(tensor):
-    """Return positive input values and zero elsewhere."""
-    return OperationRunner(_ReLU, tensor).run()
-
-
-def sigmoid(tensor):
-    """Return the elementwise logistic sigmoid."""
     return tensor.sigmoid()
 
 
-def softmax(tensor, axis=None, keepdims=False):
-    """Normalize exponentials over an axis while preserving input shape.
+def softmax(
+    tensor: Tensor,
+    axis: int | tuple[int, ...] | None = None,
+    keepdims: bool = False,
+) -> Tensor:
+    r"""Normalize scores along selected axes, retaining the input shape.
 
     Parameters
     ----------
     tensor : Tensor
         Input scores.
     axis : int or tuple of int, optional
-        Normalization dimensions; all dimensions by default.
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Accepted for compatibility; normalization always preserves shape.
+        Keep combined dimensions with length one.
 
     Returns
     -------
     Tensor
-        Probabilities with the same shape as the input.
+        Input-shaped probabilities summing to one over each selected group for
+        finite scores.
+
+    Notes
+    -----
+    For the largest score m in each group:
+
+    .. math::
+
+        p_i=\frac{e^{x_i-m}}{\sum_j e^{x_j-m}},\qquad
+        \bar x_i=p_i\left(G_i-\sum_j G_jp_j\right).
+
+    Subtracting m prevents overflow without changing probabilities. Native and
+    composed executions share this derivative and shape convention.
+
+    Empty inputs preserve their shape and have empty gradients. Float16 inputs
+    use float32 intermediates and return float16 probabilities or log
+    probabilities.
+
+    Examples
+    --------
+    >>> softmax(Tensor([[0.0, 0.0], [1.0, 1.0]]), axis=1).tolist()
+    [[0.5, 0.5], [0.5, 0.5]]
     """
-    return OperationRunner(_NormalizedExponential, tensor).run(axis=axis)
+    return apply("softmax", tensor, axis=axis)
 
 
-def log_softmax(tensor, axis=None, keepdims=False):
-    """Return stable log probabilities with the same axis rules as softmax.
+def log_softmax(
+    tensor: Tensor,
+    axis: int | tuple[int, ...] | None = None,
+    keepdims: bool = False,
+) -> Tensor:
+    r"""Compute stable log probabilities with the same axis rules as softmax.
 
     Parameters
     ----------
     tensor : Tensor
-        Input scores.
-    axis : int or tuple of int, optional
-        Normalization dimensions; all dimensions by default.
+        Input scores or activation values.
+    axis : int or tuple[int, ...] or None, optional
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Accepted for compatibility; output shape always matches the input.
+        Keep combined dimensions with length one.
 
     Returns
     -------
     Tensor
-        Log probabilities computed without taking the log of underflowed values.
+        Input-shaped log probabilities evaluated from shifted scores; keepdims
+        does not change the result shape.
+
+    Notes
+    -----
+    .. math::
+
+        \ell_i=x_i-m-\log\sum_j e^{x_j-m},\qquad
+        \bar x_i=G_i-e^{\ell_i}\sum_j G_j.
+
+    The expression does not take the logarithm of underflowed probabilities.
+
+    Empty inputs preserve their shape and have empty gradients. Float16 inputs
+    use float32 intermediates and return float16 probabilities or log
+    probabilities.
+
+    Examples
+    --------
+    >>> values = log_softmax(Tensor([0.0, 0.0])).tolist()
+    >>> [round(value, 6) for value in values]
+    [-0.693147, -0.693147]
     """
-    return OperationRunner(_NormalizedExponential, tensor).run(
-        axis=axis, logarithmic=True
-    )
+    return apply("log_softmax", tensor, axis=axis)
 
 
-def softmin(tensor, axis=None, keepdims=False):
-    """Normalize negated scores using the same axis rules as softmax."""
+def softmin(
+    tensor: Tensor,
+    axis: int | tuple[int, ...] | None = None,
+    keepdims: bool = False,
+) -> Tensor:
+    r"""Return :math:`\operatorname{softmax}(-x)` over the requested axes.
+
+    Parameters
+    ----------
+    tensor : Tensor
+        Input scores or activation values.
+    axis : int or tuple[int, ...] or None, optional
+        Dimensions to combine; None selects all.
+    keepdims : bool, optional
+        Keep combined dimensions with length one.
+
+    Returns
+    -------
+    Tensor
+        Input-shaped probabilities obtained by applying softmax to negative
+        scores; smaller scores receive larger probabilities.
+
+    Notes
+    -----
+    Empty inputs preserve their shape and have empty gradients. Float16 inputs
+    use float32 intermediates and return float16 probabilities or log
+    probabilities.
+
+    Examples
+    --------
+    >>> softmin(Tensor([1.0, 1.0])).tolist()
+    [0.5, 0.5]
+    """
     return softmax(-tensor, axis=axis, keepdims=keepdims)
 
 
-def tanh(tensor):
-    """Return the stable elementwise hyperbolic tangent."""
-    return OperationRunner(_Tanh, tensor).run()
+def tanh(tensor: Tensor) -> Tensor:
+    r"""Return stable hyperbolic tangent, including saturated finite inputs.
+
+    Parameters
+    ----------
+    tensor : Tensor
+        Input scores or activation values.
+
+    Returns
+    -------
+    Tensor
+        Input-shaped hyperbolic tangents in [-1, 1], using the stable backend
+        function.
+
+    Notes
+    -----
+    .. math::
+
+        y=\tanh x,\qquad \bar x=G(1-y^2).
+
+    Examples
+    --------
+    >>> tanh(Tensor([0.0])).tolist()
+    [0.0]
+    """
+    return apply("tanh", tensor)
 
 
-def _reduce_loss(loss, reduction, axis=None, keepdims=False):
-    """Apply one supported reduction to elementwise loss values."""
+def _reduce_loss(
+    loss: Tensor,
+    reduction: str,
+    axis: int | tuple[int, ...] | None = None,
+    keepdims: bool = False,
+) -> Tensor:
+    """Apply one supported reduction to elementwise loss values.
 
+    Parameters
+    ----------
+    loss : Tensor
+        Elementwise loss values to aggregate.
+    reduction : str
+        Loss aggregation: "mean" averages selected values; "sum" adds them.
+    axis : int or tuple[int, ...] or None, optional
+        Dimensions to combine; None selects all.
+    keepdims : bool, optional
+        Keep combined dimensions with length one.
+
+    Returns
+    -------
+    Tensor
+        Mean or sum of the loss over the selected axes, retaining reduced
+        dimensions when keepdims is true.
+
+    Raises
+    ------
+    ValueError
+        If reduction is neither "mean" nor "sum".
+    """
     if reduction == "mean":
         return loss.mean(axis=axis, keepdims=keepdims)
 
@@ -188,104 +258,164 @@ def _reduce_loss(loss, reduction, axis=None, keepdims=False):
     raise ValueError(f"Unsupported reduction: {reduction!r}")
 
 
-def mse_loss(output, target, axis=None, keepdims=False, reduction="mean"):
-    """Reduce squared prediction errors over the requested dimensions.
+def mse_loss(
+    output: Tensor,
+    target: Tensor,
+    axis: int | tuple[int, ...] | None = None,
+    keepdims: bool = False,
+    reduction: str = "mean",
+) -> Tensor:
+    r"""Reduce squared prediction errors over the requested axes.
 
     Parameters
     ----------
-    output, target : Tensor
-        Predictions and reference values, with broadcast-compatible shapes.
-    axis : int or tuple of int, optional
-        Dimensions to reduce; all dimensions by default.
+    output : Tensor
+        Predicted values.
+    target : Tensor
+        Target values with the prediction shape.
+    axis : int or tuple[int, ...] or None, optional
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Retain reduced dimensions with size one.
-    reduction : {"mean", "sum"}, optional
-        How to combine elementwise errors.
+        Keep combined dimensions with length one.
+    reduction : str, optional
+        Loss aggregation: "mean" averages selected values; "sum" adds them.
 
     Returns
     -------
     Tensor
-        Reduced squared error.
+        Mean or sum of squared errors with the selected dimensions reduced.
+        reduction="mean" averages selected scalar errors.
+
+    Raises
+    ------
+    ValueError
+        If reduction is unsupported or operand shapes cannot broadcast.
 
     Notes
     -----
-    For errors e_i = output_i - target_i, the elementwise loss is e_i**2.
-    Its prediction derivative is 2*e_i; the target derivative is -2*e_i.
-    A sum uses these derivatives directly, while a mean divides by the
-    number of reduced elements. Axis and keepdims control that reduction.
+    .. math::
+
+        e_i=o_i-t_i,\quad L_i=e_i^2,\quad
+        \frac{\partial L_i}{\partial o_i}=2e_i,\quad
+        \frac{\partial L_i}{\partial t_i}=-2e_i.
+
+    Mean reduction divides by the number of selected values; sum does not.
+
+    Examples
+    --------
+    >>> mse_loss(Tensor([1.0, 3.0]), Tensor([0.0, 1.0])).tolist()
+    2.5
     """
     return _reduce_loss((output - target) ** 2, reduction, axis, keepdims)
 
 
-def mae_loss(output, target, axis=None, keepdims=False, reduction="mean"):
-    """Reduce absolute prediction errors using the same options as MSE.
+def mae_loss(
+    output: Tensor,
+    target: Tensor,
+    axis: int | tuple[int, ...] | None = None,
+    keepdims: bool = False,
+    reduction: str = "mean",
+) -> Tensor:
+    r"""Reduce absolute prediction errors with zero derivative at zero error.
 
     Parameters
     ----------
-    output, target : Tensor
-        Predictions and reference values, with broadcast-compatible shapes.
-    axis : int or tuple of int, optional
-        Dimensions to reduce; all dimensions by default.
+    output : Tensor
+        Predicted values.
+    target : Tensor
+        Target values with the prediction shape.
+    axis : int or tuple[int, ...] or None, optional
+        Dimensions to combine; None selects all.
     keepdims : bool, optional
-        Retain reduced dimensions with size one.
-    reduction : {"mean", "sum"}, optional
-        How to combine elementwise errors.
+        Keep combined dimensions with length one.
+    reduction : str, optional
+        Loss aggregation: "mean" averages selected values; "sum" adds them.
 
     Returns
     -------
     Tensor
-        Reduced absolute error.
+        Mean or sum of absolute errors with the selected dimensions reduced;
+        zero errors have zero local derivative.
+
+    Raises
+    ------
+    ValueError
+        If reduction is unsupported or operand shapes cannot broadcast.
 
     Notes
     -----
-    For errors e_i = output_i - target_i, the loss is abs(e_i).
-    Prediction and target derivatives have opposite signs: sign(e_i)
-    and -sign(e_i). At zero error both use zero. A mean additionally
-    divides by the number of reduced elements.
+    .. math::
+
+        L_i=|o_i-t_i|,\qquad
+        \frac{\partial L_i}{\partial o_i}=\operatorname{sign}(o_i-t_i).
+
+    The target derivative has the opposite sign. Mean reduction also divides by
+    the selected sample count.
+
+    Examples
+    --------
+    >>> mae_loss(Tensor([1.0, 3.0]), Tensor([0.0, 1.0])).tolist()
+    1.5
     """
     return _reduce_loss((output - target).abs(), reduction, axis, keepdims)
 
 
 def cross_entropy_loss(
-    output, target, axis=None, keepdims=False, reduction="mean"
-):
-    """Compute cross entropy for probability targets matching the score shape.
+    output: Tensor,
+    target: Tensor,
+    axis: int | tuple[int, ...] | None = None,
+    keepdims: bool = False,
+    reduction: str = "mean",
+) -> Tensor:
+    r"""Compute cross entropy for probability targets matching the score shape.
 
     Parameters
     ----------
     output, target : Tensor
-        Unnormalized scores and class probabilities of identical shape.
+        Scores and class probabilities of identical shape.
     axis : int, optional
-        Class dimension; defaults to dimension one for batches and zero for
-        a single unbatched example.
+        Class dimension: one for batches, zero for an unbatched example.
     keepdims : bool, optional
         Retain reduced dimensions with size one.
-    reduction : {"mean", "sum"}, optional
-        Reduction over examples and any remaining spatial dimensions.
+    reduction : {'mean', 'sum'}, optional
+        Reduction over examples and remaining spatial positions.
 
     Returns
     -------
     Tensor
-        Cross entropy with gradients for scores and probability targets.
+        Mean or sum of per-example cross entropy after summing the class axis.
+        With keepdims=False and no remaining dimensions, the result is scalar.
+
+    Raises
+    ------
+    ValueError
+        If output and target shapes differ or reduction is unsupported.
 
     Notes
     -----
-    For scores x and probability targets t, each example has loss
-    L = -sum_c t_c * log_softmax(x)_c over the class axis.
-    For normalized targets, the score derivative is softmax(x) - t;
-    more generally it is softmax(x) * sum_c t_c - t.
-    The target derivative is -log_softmax(x). Mean reduction averages
-    examples and remaining spatial positions after summing classes.
-    Integer class-index targets are not supported by this interface.
-    """
+    .. math::
 
+        L=-\sum_c t_c\log\operatorname{softmax}(x)_c,\qquad
+        \nabla_xL=p\sum_c t_c-t,\qquad
+        \nabla_tL=-\log p.
+
+    For normalized targets the score gradient simplifies to p-t. Integer
+    class-index targets are not part of this interface.
+
+    Examples
+    --------
+    >>> scores = Tensor([[0.0, 0.0]])
+    >>> probabilities = Tensor([[1.0, 0.0]])
+    >>> round(cross_entropy_loss(scores, probabilities).tolist(), 6)
+    0.693147
+    """
     if output.shape != target.shape:
         raise ValueError("Probability targets must match the score shape")
 
     if axis is None:
         axis = 1 if output.ndim > 1 else 0
 
-    loss = -(target * log_softmax(output, axis=axis)).sum(
+    loss: Tensor = -(target * log_softmax(output, axis=axis)).sum(
         axis=axis, keepdims=keepdims
     )
     return _reduce_loss(loss, reduction, keepdims=keepdims)

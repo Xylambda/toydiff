@@ -1,64 +1,77 @@
-"""
-Pseudo-random numbers generator.
+"""Create float32 random tensors on the chosen backend."""
 
-Functions are just wrappers aroung numpy random API.
-"""
+from __future__ import annotations
 
-from typing import Tuple
-
-import numpy as np
-
+from toydiff.backends import Backend
 from toydiff.core import Tensor
+from toydiff.dtypes import DType
+from toydiff.ops import _factory
 
 __all__ = ["rand", "randn"]
 
 
-def rand(shape: Tuple[int], track_gradient: bool = False) -> Tensor:
-    """Random values in a given shape.
-
-    Create a tensor of the given shape and populate it with random samples from
-    a uniform distribution over [0, 1).
-
-    Parameters
-    ----------
-    shape : tuple of ints
-        Shape of the generated tensor.
-    track_gradient : bool, optional, default: False
-        If True, the created tensor will be ready to track gradients.
-
-    Returns
-    -------
-    toydiff.Tensor
-        Generated tensor.
-    """
-    return Tensor(
-        np.random.rand(*shape), dtype=np.float32, track_gradient=track_gradient
-    )
-
-
-def randn(shape: Tuple[int], track_gradient: bool = False) -> Tensor:
-    """Return a sample (or samples) from the "standard normal" distribution.
-
-    If positive int_like arguments are provided, randn generates a tensor of
-    shape (d0, d1, ..., dn), filled with random floats sampled from a
-    univariate "normal" (Gaussian) distribution of mean 0 and variance 1. A
-    single float randomly sampled from the distribution is returned if no
-    argument is provided.
+def rand(
+    shape: int | tuple[int, ...],
+    track_gradient: bool = False,
+    *,
+    backend: str | Backend | None = None,
+) -> Tensor:
+    r"""Create uniform samples in the interval :math:`[0,1)`.
 
     Parameters
     ----------
-    shape : tuple of ints
-        Shape of the generated tensor.
-    track_gradient : bool, optional, default: False
-        If True, the created tensor will be ready to track gradients.
+    shape : tuple of int
+        Requested dimensions.
+    track_gradient : bool, optional
+        Whether to calculate gradients for this tensor.
+    backend : str or Backend, optional
+        Backend name or object; None uses the current choice.
 
     Returns
     -------
-    toydiff.Tensor
-        Generated tensor.
+    Tensor
+        Independent float32 leaf on the resolved backend, with the requested
+        dimensions and gradient-tracking setting.
+
+    Examples
+    --------
+    >>> samples = rand((2, 3), backend="numpy")
+    >>> samples.shape, samples.dtype.value, samples.is_leaf
+    ((2, 3), 'float32', True)
     """
-    return Tensor(
-        np.random.randn(*shape),
-        dtype=np.float32,
-        track_gradient=track_gradient,
-    )
+    return _factory("uniform", shape, DType.float32, track_gradient, backend)
+
+
+def randn(
+    shape: int | tuple[int, ...],
+    track_gradient: bool = False,
+    *,
+    backend: str | Backend | None = None,
+) -> Tensor:
+    r"""Create samples from :math:`\mathcal{N}(0,1)` on the selected backend.
+
+    Seeds belong to each backend's generator. Reproducibility within one
+    implementation does not require identical streams across implementations.
+
+    Parameters
+    ----------
+    shape : int or tuple[int, ...]
+        Shape; an integer gives the length of a vector.
+    track_gradient : bool, optional
+        Whether to calculate gradients for this tensor.
+    backend : str or Backend or None, optional
+        Backend name or object; None uses the current choice.
+
+    Returns
+    -------
+    Tensor
+        Independent float32 leaf on the resolved backend, with the requested
+        dimensions and gradient-tracking setting.
+
+    Examples
+    --------
+    >>> samples = randn((2,), track_gradient=True, backend="numpy")
+    >>> samples.shape, samples.track_gradient
+    ((2,), True)
+    """
+    return _factory("normal", shape, DType.float32, track_gradient, backend)
