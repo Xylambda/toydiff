@@ -85,6 +85,14 @@ function or None. Its functions do not record gradients; toydiff handles that.
 Follow :doc:`backend_tutorial` for a working Python-list implementation.
 The included NumPy and PyTorch backends show the full interface in use.
 
+A stricter primitive contract and array-level backward route are proposed in
+:doc:`backend_tutorial`. They are not implemented yet. Under that proposal,
+a complete backend must supply every required primitive before it can be
+registered. Forward and backward may each use optional backend shortcuts;
+otherwise shared formulas use those primitives. The engine keeps control of
+history, write checks, and gradient accumulation. Existing public behavior
+and PyTorch comparison tests must remain unchanged.
+
 Current limits
 --------------
 
