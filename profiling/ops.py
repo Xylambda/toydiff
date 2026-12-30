@@ -1,65 +1,51 @@
+"""Profile the same complete iterations used by the speed comparison."""
+
 import argparse
 import cProfile
-import toydiff as tdf
-from functools import partial
+import pstats
+import sys
 from pathlib import Path
 
-
-FUNCTION_NAMES = ["matmul", "matmul_backward", "all"]
-PROFS_PATH = Path("profs")
-
-def prof_func(func: callable, name: str, size: int):
-    profiler = cProfile.Profile(subcalls=True)
-    profiler.enable()
-    func()
-    profiler.disable()
-    version = tdf.__version__
-    folder = PROFS_PATH / version
-    folder.mkdir(exist_ok=True)
-    profiler.dump_stats(folder / f"n={name}_s={size}.prof")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
+from speed_test import configure_threads, make_case  # noqa: E402
 
 
-# -----------------------------------------------------------------------------
-def test_matmul(size: int):
-    def exec(a, b):
-        tdf.matmul(a, b)
-
-    a = tdf.rand((size, size))
-    b = tdf.rand((size, size))
-    func = partial(exec, a=a, b=b)
-    prof_func(func, "MatMul", size)
-
-
-def test_matmul_backward(size: int):
-    def exec(c):
-        c.backward()
-
-    a = tdf.rand((size, size), track_gradient=True)
-    b = tdf.rand((size, size), track_gradient=True)
-    c = tdf.matmul(a, b)
-    func = partial(exec, c=c)
-    prof_func(func, "MatMul.Backward", size)
-
-
-# -----------------------------------------------------------------------------
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser("")
-    parser.add_argument("--name", type=str, default="matmul")
-    parser.add_argument("--size", type=int, default=5000)
-
+def main() -> None:
+    """Print cumulative Python costs and save a profile for inspection."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--backend", choices=("numpy", "torch"), default="numpy"
+    )
+    parser.add_argument(
+        "--operation", choices=("add", "matmul"), default="add"
+    )
+    parser.add_argument("--size", type=int, default=512)
+    parser.add_argument("--iterations", type=int, default=100)
+    parser.add_argument(
+        "--output", type=Path, default=Path("/tmp/toydiff.prof")
+    )
     args = parser.parse_args()
-    func_name = args.name
-    size = args.size
+    configure_threads(1)
+    import torch
 
-    if func_name == "matmul":
-        test_matmul(size)
+    torch.set_num_threads(1)
+    runners, validate = make_case(
+        args.size, args.operation, "training", 0, args.backend
+    )
+    validate()
+    for name, run in runners.items():
+        profiler = cProfile.Profile()
+        profiler.enable()
+        for _ in range(args.iterations):
+            run()
+        profiler.disable()
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        profiler.dump_stats(str(args.output) + f".{name}")
+        print(f"\n{name}: {args.backend}, {args.operation}, n={args.size}")
+        pstats.Stats(profiler).strip_dirs().sort_stats(
+            "cumulative"
+        ).print_stats(18)
 
-    elif func_name == "matmul_backward":
-        test_matmul_backward(size)
 
-    elif func_name == "all":
-        test_matmul(size)
-        test_matmul_backward(size)
-
-    else:
-        raise ValueError(f"Supported functions are: {FUNCTION_NAMES}")
+if __name__ == "__main__":
+    main()

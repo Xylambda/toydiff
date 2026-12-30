@@ -7,6 +7,9 @@ versioning history and are retained for reference.
 
 ### Added
 
+- Optional Matplotlib benchmark plots for both storage backends, plus profiling
+  of matching Toydiff and direct PyTorch training loops.
+
 - A short usage guide, a design guide, and separate Sphinx API pages. Build
   their HTML in `docs/_build/html/`, which Git ignores.
 - `unref` in the development environment, with a check documented in the

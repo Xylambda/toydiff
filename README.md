@@ -71,36 +71,43 @@ including equations and examples. Generated HTML is ignored by Git.
 
 ## Benchmarks
 
-Compare addition and matrix multiplication on CPU float32 arrays:
+Install plotting tools with `pip install '.[profile,test]'`.
 
 ```bash
-python examples/speed_test.py --sizes 16 64 256 512 --csv /tmp/speed.csv
+python examples/speed_test.py --backend numpy --csv /tmp/numpy.csv --plot assets/benchmark-numpy.png
+python examples/speed_test.py --backend torch --csv /tmp/torch.csv --plot assets/benchmark-torch.png
+python profiling/ops.py --backend numpy --operation add --size 512
 ```
 
-`forward` times the calculation without gradients. `training` includes clearing
-gradients, forward, and backward. Inputs and correctness checks are outside
-timing. Allocation, mutation checks, and garbage collection are included.
-Each value is a median after warmup. A ratio above 1 means Toydiff is slower.
+Forward measures calculation alone. Training includes clearing gradients,
+forward, and backward. Both sides use identical CPU float32 inputs, one
+requested thread, seed zero, warmup, and repeated median measurements
+(`--min-run-time 0.2`). Input creation and correctness checks are not timed.
+Plots use logarithmic time axes. Lower is faster.
 
-Reference: commit `5fc5141`, 2026-12-30, macOS ARM64, Python 3.12.13,
-NumPy 2.6.0, PyTorch 2.16.0, NumPy backend, one requested thread, seed zero,
-and `--min-run-time 0.1`. Results depend on the machine and its load.
+### NumPy storage
 
-| n | Operation | Mode | Toydiff (ms) | PyTorch (ms) | Ratio |
-| ---: | --- | --- | ---: | ---: | ---: |
-| 16 | add | forward | 0.003296 | 0.000462 | 7.14x |
-| 16 | add | training | 0.023637 | 0.008552 | 2.76x |
-| 16 | matmul | forward | 0.004964 | 0.000899 | 5.52x |
-| 16 | matmul | training | 0.045220 | 0.012555 | 3.60x |
-| 64 | add | forward | 0.003438 | 0.000686 | 5.01x |
-| 64 | add | training | 0.035775 | 0.009500 | 3.77x |
-| 64 | matmul | forward | 0.005395 | 0.001298 | 4.16x |
-| 64 | matmul | training | 0.062050 | 0.014045 | 4.42x |
-| 256 | add | forward | 0.008690 | 0.005642 | 1.54x |
-| 256 | add | training | 0.198243 | 0.022817 | 8.69x |
-| 256 | matmul | forward | 0.027432 | 0.022634 | 1.21x |
-| 256 | matmul | training | 0.348873 | 0.082357 | 4.24x |
-| 512 | add | forward | 0.022772 | 0.021366 | 1.07x |
-| 512 | add | training | 0.694304 | 0.063260 | 10.98x |
-| 512 | matmul | forward | 0.169048 | 0.168090 | 1.01x |
-| 512 | matmul | training | 1.562933 | 0.490471 | 3.19x |
+![Toydiff with NumPy versus PyTorch](assets/benchmark-numpy.png)
+
+### PyTorch storage
+
+![Toydiff with PyTorch storage versus PyTorch](assets/benchmark-torch.png)
+
+Reference run: macOS ARM64, Python 3.12.13, NumPy 2.6.0, PyTorch 2.16.0.
+Timings vary with machine load. Matplotlib is only needed to draw plots.
+
+### Where the time goes
+
+The main cost is checking saved arrays for edits before backward. In a
+100-iteration profile of size-512 addition, these checks took 63 of 83 ms
+with NumPy storage and 159 of 184 ms with PyTorch storage. Array copies
+added about 10 and 14 ms respectively. These nested profile times overlap;
+profiling also adds overhead, so use the plots for speed comparisons.
+
+Changing storage to PyTorch keeps Toydiff's checks, copies, and Python
+bookkeeping. It does not use PyTorch's backward engine. That is why the
+PyTorch backend does not remove the slowdown. Direct PyTorch is the
+reference line in both plots. The profiler measures that loop too.
+
+A useful next optimization is cheaper mutation detection. Simply removing
+checks would lose the safety guarantees tested by the library.

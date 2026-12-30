@@ -59,6 +59,8 @@ NumPy/SciPy is the default backend; PyTorch is optional.
   changes. Run affected tests, then the full suite for shared code changes.
 - Build docs with `sphinx-build -W -b html docs docs/_build/html`.
   Check that examples run and equations render. Never commit generated HTML.
+- After implementation or profiling changes, rerun benchmarks and update the
+  README plot and its reference settings. Keep Matplotlib optional.
 - Compare equivalent inputs, dtypes, devices, tracking, and thread settings in
   benchmarks. Warm up, repeat measurements, and explain what is timed.
 - Report completed checks, failures, and checks that could not run.

@@ -2279,6 +2279,7 @@ docs = [
     { name = "sphinx", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
 ]
 profile = [
+    { name = "matplotlib" },
     { name = "perfplot" },
     { name = "snakeviz" },
 ]
@@ -2301,6 +2302,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "matplotlib", marker = "extra == 'profile'", specifier = ">=3.8" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "perfplot", marker = "extra == 'profile'", specifier = ">=0.10" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },

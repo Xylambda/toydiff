@@ -36,6 +36,7 @@
 .spyproject
 .tox
 /site
+*profiling/profs/
 MANIFEST
 __pycache__/
 build/

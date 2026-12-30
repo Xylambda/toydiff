@@ -35,6 +35,7 @@ test = [
     "torch>=2.2",
 ]
 profile = [
+    "matplotlib>=3.8",
     "perfplot>=0.10",
     "snakeviz>=2.2",
 ]
