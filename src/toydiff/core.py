@@ -72,6 +72,7 @@ class Tensor:
     _data: Any
     is_leaf: bool
     _tracking: bool
+    _version: int
     parents: list[Tensor] | None
     op_name: str | None
     gradient: Tensor | None
@@ -83,6 +84,7 @@ class Tensor:
         "_data",
         "is_leaf",
         "_tracking",
+        "_version",
         "parents",
         "op_name",
         "gradient",
@@ -165,6 +167,7 @@ class Tensor:
         None
             Set tracking, parents, gradient, and backward state.
         """
+        self._version = 0
         self.is_leaf = is_leaf
         self.track_gradient = tracking
         self.parents = parents
@@ -314,13 +317,12 @@ class Tensor:
 
     @property
     def value(self) -> Any:
-        """Expose the legacy writable NumPy view through explicit conversion.
+        """Return a separate NumPy array.
 
         Returns
         -------
         numpy.ndarray
-            Writable CPU view sharing this tensor's storage. Prefer assign for
-            portable updates.
+            Independent NumPy copy. Use assign to change this tensor.
         """
         return self.numpy()
 
@@ -364,17 +366,17 @@ class Tensor:
             self.gradient = None
 
         self._data = data
+        self._version += 1
 
     def numpy(self) -> Any:
-        """Explicitly expose a writable CPU NumPy view for compatibility.
+        """Return a NumPy copy of the stored values.
 
         Returns
         -------
         numpy.ndarray
-            Writable CPU view sharing this tensor's storage. In-place edits may
-            invalidate a saved backward computation.
+            Independent NumPy copy; editing it leaves this tensor unchanged.
         """
-        return self.backend.to_numpy(self._data)
+        return self.backend.to_numpy(self.backend.copy(self._data))
 
     def tolist(self) -> Any:
         """Export Python host values without requiring NumPy.
@@ -515,6 +517,7 @@ class Tensor:
                 f"Wrong assignment shape {values.shape} for {self.shape}"
             )
 
+        self._version += 1
         self.backend.assign(self._data, values._cast(self.dtype)._data)
         return self
 
@@ -860,6 +863,7 @@ class Tensor:
                 "The backend does not support indexed assignment"
             )
 
+        self._version += 1
         kernel(self._data, key, value._data)
 
     def __repr__(self) -> str:

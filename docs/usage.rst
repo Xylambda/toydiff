@@ -119,13 +119,13 @@ The runnable version is ``examples/backend_example.py``.
 Read and edit values
 --------------------
 
-``tolist()`` returns ordinary Python values. ``numpy()`` and ``value`` share
-memory with the tensor, so editing that array changes the tensor too.
+``tolist()`` returns ordinary Python values. ``numpy()`` and ``value`` return
+separate NumPy arrays. Editing those arrays leaves the tensor unchanged.
 
 Use ``assign(values)`` to update a tensor on either backend. The shape must
 match. Integer storage rejects floating-point assignments to avoid truncation.
 ``detach()`` makes a separate copy with no gradient history. ``copy()`` makes
 a separate copy that still passes gradients to the original.
 
-Do not change values needed by a pending backward call. Toydiff saves copies
+Do not change values needed by a pending backward call. Toydiff records write counters
 to detect such edits and raises an error before adding any gradients.

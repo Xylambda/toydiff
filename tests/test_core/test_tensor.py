@@ -260,14 +260,16 @@ def test_numpy_input_precision_is_inferred(dtype):
 
 
 @pytest.mark.parametrize("mutation", ["operand", "output"])
-def test_raw_array_mutation_is_detected(mutation):
-    """Array aliases must not bypass checks protecting saved forward values."""
+def test_exported_array_is_independent(mutation):
+    """Editing exported arrays leaves saved forward values unchanged."""
     leaf = tdf.Tensor([0.3, 0.7], track_gradient=True)
     output = leaf.exp()
     modified = leaf if mutation == "operand" else output
     modified.numpy()[0] = 100
-    with pytest.raises(InplaceModificationError):
-        output.backward()
+    modified.value[0] = 100
+    assert modified.tolist()[0] != 100
+    output.backward()
+    np.testing.assert_allclose(leaf.gradient.numpy(), np.exp([0.3, 0.7]))
 
 
 def test_array_upstream_gradient():

@@ -39,11 +39,11 @@ the same tensor, their contributions are added. Toydiff does this without
 building a matrix of every possible derivative.
 
 Each tracked result stores one record, ``_Node``. It contains the input
-tensors, copies of the numbers used, and the operation name. The record
+tensors, references to the arrays used, and the operation name. The record
 does not hold its output tensor; the output already holds the record.
 This avoids a reference cycle.
 
-The original values are checked before backward changes any gradients.
+Write counters are checked before backward changes any gradients.
 Half-precision calculations use float32 intermediate values when needed,
 then store results and gradients in the requested dtype.
 

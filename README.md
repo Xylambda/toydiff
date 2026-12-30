@@ -93,21 +93,9 @@ Plots use logarithmic time axes. Lower is faster.
 
 ![Toydiff with PyTorch storage versus PyTorch](assets/benchmark-torch.png)
 
-Reference run: macOS ARM64, Python 3.12.13, NumPy 2.6.0, PyTorch 2.16.0.
-Timings vary with machine load. Matplotlib is only needed to draw plots.
-
-### Where the time goes
-
-The main cost is checking saved arrays for edits before backward. In a
-100-iteration profile of size-512 addition, these checks took 63 of 83 ms
-with NumPy storage and 159 of 184 ms with PyTorch storage. Array copies
-added about 10 and 14 ms respectively. These nested profile times overlap;
-profiling also adds overhead, so use the plots for speed comparisons.
-
-Changing storage to PyTorch keeps Toydiff's checks, copies, and Python
-bookkeeping. It does not use PyTorch's backward engine. That is why the
-PyTorch backend does not remove the slowdown. Direct PyTorch is the
-reference line in both plots. The profiler measures that loop too.
-
-A useful next optimization is cheaper mutation detection. Simply removing
-checks would lose the safety guarantees tested by the library.
+System settings:
+* macOS ARM64.
+* Macbook Air M4.
+* Python 3.12.13.
+* NumPy 2.6.0.
+* PyTorch 2.16.0.

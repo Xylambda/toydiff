@@ -9,6 +9,7 @@ Start with a calculation, then follow how its gradient is found.
 
    usage
    design
+   autograd
    api/tensors
    api/operations
    api/activations

@@ -365,8 +365,8 @@ def apply(operation: str, *values: Any, **attributes: Any) -> Tensor:
             operation,
             inputs,
             attributes,
-            tuple(backend.copy(t._data) for t in inputs),
-            backend.copy(result._data),
+            tuple(t._data for t in inputs),
+            result._data,
         )
 
     return result
@@ -385,9 +385,9 @@ class _Node:
     attributes : dict of str to object
         Forward options, copied to isolate mutable indices or permutations.
     saved : tuple of object
-        Independent copies of the input values at forward evaluation.
+        Input arrays retained from forward evaluation.
     output : object
-        Independent copy of the forward output values.
+        Output array retained from forward evaluation.
     tracked_inputs : tuple of bool
         Tracking choices captured at forward evaluation; later changes to a
         leaf cannot invent a missing gradient edge.
@@ -396,7 +396,7 @@ class _Node:
     -----
     Keep input tensors, copied values, and the rule name. The result holds this
     record, so the record does not hold the result tensor. This avoids a
-    reference cycle. Saved values also let backward detect later edits.
+    reference cycle. Saved write counters let backward detect later edits.
     """
 
     operation: str
@@ -405,6 +405,7 @@ class _Node:
     saved: tuple[Any, ...]
     output: Any
     tracked_inputs: tuple[bool, ...] = field(init=False)
+    versions: tuple[int, ...] = field(init=False)
 
     def __post_init__(self) -> None:
         """Keep mutable index/permutation arguments tied to forward evaluation.
@@ -418,9 +419,10 @@ class _Node:
         if self.attributes:
             self.attributes = deepcopy(self.attributes)
         self.tracked_inputs = tuple(t.track_gradient for t in self.inputs)
+        self.versions = tuple(t._version for t in self.inputs)
 
     def validate(self, result: Tensor) -> None:
-        """Reject stale snapshots before backward changes any gradient.
+        """Check write counters before backward changes any gradient.
 
         Parameters
         ----------
@@ -435,15 +437,13 @@ class _Node:
         Raises
         ------
         InplaceModificationError
-            If an operand or output differs from its forward snapshot.
+            If an operand or output was written after forward.
         """
-        backend = result.backend
-
-        if not backend.equal(result._data, self.output):
+        if result._version:
             raise InplaceModificationError("The output changed after forward")
 
-        for tensor, saved in zip(self.inputs, self.saved):
-            if not backend.equal(tensor._data, saved):
+        for tensor, version in zip(self.inputs, self.versions):
+            if tensor._version != version:
                 raise InplaceModificationError(
                     "An operand changed after forward"
                 )

@@ -7,6 +7,9 @@ versioning history and are retained for reference.
 
 ### Added
 
+- A complete autograd walkthrough and training example, plus an explicit
+  approval requirement before any test changes.
+
 - Optional Matplotlib benchmark plots for both storage backends, plus profiling
   of matching Toydiff and direct PyTorch training loops.
 
@@ -88,6 +91,9 @@ versioning history and are retained for reference.
   dtypes without relaxing numerical tolerances.
 
 ### Changed
+
+- Mutation checks compare write counters instead of scanning saved arrays.
+  NumPy exports return independent copies; use assign or indexing to edit.
 
 - Shortened the README and docstrings, keeping parameters, results, math,
   and examples while replacing dense internal language.

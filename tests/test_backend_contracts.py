@@ -196,7 +196,7 @@ def test_mutation_failure_does_not_partly_accumulate(backend: Backend) -> None:
     y = tdf.Tensor([3.0], backend=backend, track_gradient=True)
     (y * 3).sum().backward()
     result = (x * x + y * y).sum()
-    x.numpy()[0] = 9.0
+    x[0] = 9.0
     with pytest.raises(InplaceModificationError):
         result.backward()
     assert x.gradient is None
@@ -207,7 +207,7 @@ def test_signed_zero_mutation_is_detected(backend: Backend) -> None:
     """Signed zeros compare equal numerically but can change later arithmetic."""
     x = tdf.Tensor([0.0], backend=backend, track_gradient=True)
     result = (x * 2).sum()
-    x.numpy()[0] = -0.0
+    x[0] = -0.0
     with pytest.raises(InplaceModificationError):
         result.backward()
 

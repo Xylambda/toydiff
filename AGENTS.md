@@ -52,7 +52,12 @@ NumPy/SciPy is the default backend; PyTorch is optional.
 - Format with `black -l 79 <paths>` and run `ruff check <paths>`.
 - Run `unref check`. Review each finding before deleting code. Public methods
   can have callers outside this repo; keep any needed exceptions narrow.
-- Use pytest for behavior and regression checks. Avoid tests that repeat code.
+- Before adding, editing, removing, or relaxing any test, report the exact
+  tests, proposed changes, and reasons. Wait for explicit user approval.
+  "Notify me" means approval is required; sending an update is not approval.
+  General implementation or commit instructions do not grant test approval.
+- Use pytest for approved behavior and regression checks. Avoid tests that
+  repeat code.
 - When a bug appears, find its cause, check for similar cases, and catch invalid
   inputs early. Add a useful regression test and fix the code when authorized.
 - Keep existing tests unchanged during internal refactors unless the public API
