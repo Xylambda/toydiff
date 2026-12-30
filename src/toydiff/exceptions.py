@@ -2,7 +2,7 @@
 
 
 class ToyDiffError(Exception):
-    """Base class for Toydiff errors."""
+    """Base class for toydiff errors."""
 
 
 class NullBackwardFunctionError(ToyDiffError):

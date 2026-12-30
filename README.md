@@ -1,6 +1,8 @@
-# Toydiff
+<p align="center">
+  <img src="assets/logo.png" width="500">
+</p>
 
-Toydiff is a small Python library for learning how automatic differentiation
+toydiff is a small Python library for learning how automatic differentiation
 works. It handles arrays, calculates derivatives, and trains simple neural
 networks. NumPy stores the values by default; PyTorch is also supported.
 
@@ -39,10 +41,13 @@ Gradients add up across calls. Use `x.zero_grad()` to clear them.
 
 A backend is the library that stores arrays and runs their numerical work.
 To use PyTorch, install `pip install '.[torch]'` and change the context to
-`tdf.use_backend("torch")`. Toydiff calculates gradients in both cases.
+`tdf.use_backend("torch")`. toydiff calculates gradients in both cases.
 
 Existing tensors keep their backend. Use `x.to_backend("torch")` to copy one
 to another backend. The copy starts a new calculation history.
+
+The [backend tutorial](docs/backend_tutorial.rst) builds a small backend
+from Python lists and uses it to calculate gradients.
 
 ## Train a model
 
@@ -53,61 +58,51 @@ python examples/backend_example.py --backend numpy
 python examples/backend_example.py --backend torch
 ```
 
+The [regression walkthrough](docs/regression.rst) explains each training step.
+For choosing a class instead of predicting a number, follow the
+[classification walkthrough](docs/classification.rst):
+
+```bash
+python examples/classification.py --backend numpy
+python examples/classification.py --backend torch
+```
+
+Use `tdf.no_grad()` for predictions without saving gradient history.
+`tdf.gradcheck(function, inputs)` checks small float64 calculations by
+comparing backward with numerical estimates. `stack`, `concatenate`,
+`squeeze`, and `unsqueeze` help arrange tensors.
+
 See the [usage guide](docs/usage.rst) for the training loop and the
-[design guide](docs/design.rst) for how Toydiff works.
+[design guide](docs/design.rst) for how toydiff works.
 
 ## Documentation and checks
 
 ```bash
 sphinx-build -W -b html docs docs/_build/html
 pytest -q
-black -l 79 --check src tests examples/*.py
-ruff check src tests examples/*.py
+black -l 79 --check src tests examples profiling docs/conf.py
+ruff check .
 unref check
 ```
 
 Open `docs/_build/html/index.html` to read the guide and API reference,
 including equations and examples. Generated HTML is ignored by Git.
+For a documentation-only environment, install `pip install '.[docs]'`.
+The API pages inspect both backends, so this extra includes PyTorch.
+
+See [related libraries](ALTERNATIVES.md) for other approaches to automatic
+differentiation.
 
 ## Benchmarks
 
-Install plotting tools with `pip install '.[profile,test]'`.
+Compare ten operations at four input sizes in the [benchmark guide](docs/benchmarks.rst).
+Results include streamlined forward paths and specialized backward functions
+on both storage backends:
 
-```bash
-python examples/speed_test.py --backend numpy --csv /tmp/numpy.csv --plot assets/benchmark-numpy.png
-python examples/speed_test.py --backend torch --csv /tmp/torch.csv --plot assets/benchmark-torch.png
-python profiling/ops.py --backend numpy --operation add --size 512
-```
+- [NumPy backend results](docs/benchmarks.rst#numpy-storage).
+- [PyTorch backend results](docs/benchmarks.rst#pytorch-storage).
+- [Commands to repeat the comparison](docs/benchmarks.rst#repeat-the-full-comparison).
+- [How to investigate slow operations](docs/benchmarks.rst#find-where-time-goes).
 
-Forward measures calculation alone. Training includes clearing gradients,
-forward, and backward. Both sides use identical CPU float32 inputs, one
-requested thread, seed zero, warmup, and repeated median measurements
-(`--min-run-time 0.2`). Input creation and correctness checks are not timed.
-Plots use logarithmic time axes. Lower is faster.
-
-### NumPy storage
-
-![Toydiff with NumPy versus PyTorch](assets/benchmark-numpy.png)
-
-### PyTorch storage
-
-![Toydiff with PyTorch storage versus PyTorch](assets/benchmark-torch.png)
-
-Reference run: macOS ARM64, Python 3.12.13, NumPy 2.6.0, PyTorch 2.16.0.
-Timings vary with machine load. Matplotlib is only needed to draw plots.
-
-### Where the time goes
-
-The main cost is checking saved arrays for edits before backward. In a
-100-iteration profile of size-512 addition, these checks took 63 of 83 ms
-with NumPy storage and 159 of 184 ms with PyTorch storage. Array copies
-added about 10 and 14 ms respectively. These nested profile times overlap;
-profiling also adds overhead, so use the plots for speed comparisons.
-
-Changing storage to PyTorch keeps Toydiff's checks, copies, and Python
-bookkeeping. It does not use PyTorch's backward engine. That is why the
-PyTorch backend does not remove the slowdown. Direct PyTorch is the
-reference line in both plots. The profiler measures that loop too.
-
-A useful next optimization is cheaper mutation detection. Simply removing
-checks would lose the safety guarantees tested by the library.
+Build the documentation with the command above, then open
+`docs/_build/html/benchmarks.html` for the rendered plots and result tables.

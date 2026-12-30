@@ -195,7 +195,7 @@ def test_copy_preserves_values_and_gradient_path():
 
 def test_invalid_leaf_operation_name():
     """Leaf tensors cannot claim to be produced by an operation."""
-    with pytest.raises(ValueError):
+    with pytest.raises(TypeError):
         tdf.Tensor([1.0], is_leaf=True, op_name="Add")
 
 
@@ -203,7 +203,7 @@ def test_iteration_length_and_repr():
     """Tensor inspection should expose its values without changing them."""
     tensor = tdf.Tensor([[1.0, 2.0], [3.0, 4.0]])
     assert len(tensor) == 2
-    np.testing.assert_array_equal(list(tensor), tensor.numpy())
+    assert [row.tolist() for row in tensor] == tensor.tolist()
     assert "Tensor" in repr(tensor) and "track_gradient=False" in repr(tensor)
     assert "Backward" in repr(tensor + tensor)
 
@@ -260,14 +260,16 @@ def test_numpy_input_precision_is_inferred(dtype):
 
 
 @pytest.mark.parametrize("mutation", ["operand", "output"])
-def test_raw_array_mutation_is_detected(mutation):
-    """Array aliases must not bypass checks protecting saved forward values."""
+def test_exported_array_is_independent(mutation):
+    """Editing exported arrays leaves saved forward values unchanged."""
     leaf = tdf.Tensor([0.3, 0.7], track_gradient=True)
     output = leaf.exp()
     modified = leaf if mutation == "operand" else output
     modified.numpy()[0] = 100
-    with pytest.raises(InplaceModificationError):
-        output.backward()
+    modified.value[0] = 100
+    assert modified.tolist()[0] != 100
+    output.backward()
+    np.testing.assert_allclose(leaf.gradient.numpy(), np.exp([0.3, 0.7]))
 
 
 def test_array_upstream_gradient():

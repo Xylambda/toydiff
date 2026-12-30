@@ -1,26 +1,13 @@
-"""Compare Toydiff and PyTorch CPU operation times on square matrices.
+"""Measure toydiff and direct PyTorch operations on matching CPU inputs.
 
-Addition performs n**2 additions; matrix multiplication performs roughly
-2*n**3 arithmetic operations. Both libraries receive identical contiguous
-float32 inputs. Forward mode disables gradient tracking. Training mode
-measures clearing leaf gradients, a fresh forward pass, and backward with
-an all-ones incoming gradient. It does not measure backward in isolation.
+The default run compares addition and matrix multiplication. Use
+--operations all for arithmetic, reductions, activations, and a loss.
+Forward measures calculations without gradients. Training includes clearing
+leaf gradients, a new forward calculation, and weighted backward.
 
-Input creation and correctness checks are outside the timed region. Result
-allocation, Toydiff's mutation-check snapshots, and Python garbage collection
-are included. Timings are medians after automatic warmup and calibration.
-They describe this machine and these settings, rather than a universal speed
-ranking. Native BLAS thread limits are requested before importing NumPy.
-
-Examples
---------
-Run the default sizes and both measurement modes::
-
-    python examples/speed_test.py
-
-Select sizes and save measurements::
-
-    python examples/speed_test.py --sizes 32 128 512 --csv /tmp/speed.csv
+Input creation and correctness checks are outside timing. Array allocation,
+write-counter checks, and garbage collection are included. Results are medians
+with the middle-half spread after automatic warmup and calibration.
 """
 
 import argparse
@@ -29,9 +16,21 @@ import gc
 import math
 import os
 import platform
+from functools import partial
 from pathlib import Path
 
-OPERATIONS = ("add", "matmul")
+OPERATIONS = (
+    "add",
+    "multiply",
+    "matmul",
+    "sum",
+    "mean",
+    "exp",
+    "tanh",
+    "sigmoid",
+    "softmax",
+    "cross_entropy",
+)
 PHASES = ("forward", "training")
 THREAD_VARIABLES = (
     "OMP_NUM_THREADS",
@@ -43,7 +42,25 @@ THREAD_VARIABLES = (
 
 
 def positive_integer(value):
-    """Parse a positive integer for dimensions and requested thread counts."""
+    """Read a positive dimension or thread count.
+
+    Parameters
+    ----------
+    value : str
+        Command-line value to read.
+
+    Returns
+    -------
+    int
+        Positive count.
+
+    Raises
+    ------
+    ValueError
+        If value is not an integer.
+    argparse.ArgumentTypeError
+        If the count is zero or negative.
+    """
     number = int(value)
 
     if number <= 0:
@@ -53,7 +70,25 @@ def positive_integer(value):
 
 
 def positive_seconds(value):
-    """Parse a finite positive measurement duration in seconds."""
+    """Read a finite, positive duration in seconds.
+
+    Parameters
+    ----------
+    value : str
+        Command-line duration to read.
+
+    Returns
+    -------
+    float
+        Positive measurement duration.
+
+    Raises
+    ------
+    ValueError
+        If value is not a number.
+    argparse.ArgumentTypeError
+        If the duration is nonfinite, zero, or negative.
+    """
     number = float(value)
 
     if not math.isfinite(number) or number <= 0:
@@ -63,7 +98,18 @@ def positive_seconds(value):
 
 
 def parse_arguments(argv=None):
-    """Parse benchmark controls without importing numerical libraries."""
+    """Read benchmark settings before importing numerical libraries.
+
+    Parameters
+    ----------
+    argv : list of str, optional
+        Arguments to read; None uses the current process arguments.
+
+    Returns
+    -------
+    argparse.Namespace
+        Validated command-line settings.
+    """
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
         "--sizes",
@@ -73,7 +119,10 @@ def parse_arguments(argv=None):
         metavar="N",
     )
     parser.add_argument(
-        "--operations", nargs="+", choices=OPERATIONS, default=list(OPERATIONS)
+        "--operations",
+        nargs="+",
+        choices=(*OPERATIONS, "all"),
+        default=["add", "matmul"],
     )
     parser.add_argument(
         "--mode",
@@ -105,6 +154,11 @@ def configure_threads(threads):
     threads : int
         Maximum thread count requested from OpenMP and common BLAS backends.
         Native runtimes may interpret their environment settings differently.
+
+    Returns
+    -------
+    None
+        Set thread-limit environment variables for later library imports.
     """
     for name in THREAD_VARIABLES:
         os.environ[name] = str(threads)
@@ -117,12 +171,14 @@ def make_case(size, operation, phase, seed, backend="numpy"):
     ----------
     size : int
         Side length of both square input matrices.
-    operation : {"add", "matmul"}
-        Operation to measure.
+    operation : str
+        Operation to measure; see OPERATIONS.
     phase : {"forward", "training"}
         Inference or a complete forward/backward iteration.
     seed : int
-        Seed for generating identical inputs in the two libraries.
+        Seed for matching input values.
+    backend : {"numpy", "torch"}, optional
+        Storage used by toydiff.
 
     Returns
     -------
@@ -135,12 +191,16 @@ def make_case(size, operation, phase, seed, backend="numpy"):
     import torch
 
     import toydiff as tdf
+    from toydiff.nn import functional
 
+    binary = operation in {"add", "multiply", "matmul", "cross_entropy"}
     rng = np.random.default_rng(seed)
     arrays = [
         rng.uniform(0.1, 0.9, (size, size)).astype(np.float32)
-        for _ in range(2)
+        for _ in range(2 if binary else 1)
     ]
+    if operation == "cross_entropy":
+        arrays[1] /= arrays[1].sum(axis=1, keepdims=True)
     tracking = phase == "training"
     toy_inputs = [
         tdf.Tensor(data, track_gradient=tracking, backend=backend)
@@ -150,13 +210,28 @@ def make_case(size, operation, phase, seed, backend="numpy"):
         torch.tensor(data, device="cpu", requires_grad=tracking)
         for data in arrays
     ]
-    toy_operation = getattr(tdf, operation)
-    torch_operation = getattr(torch, operation)
-    toy_gradient = tdf.ones((size, size), backend=backend)
-    torch_gradient = torch.ones((size, size), device="cpu")
+    if operation == "softmax":
+        toy_operation = partial(functional.softmax, axis=1)
+        torch_operation = partial(torch.softmax, dim=1)
+    elif operation in {"tanh", "sigmoid"}:
+        toy_operation = getattr(functional, operation)
+        torch_operation = getattr(torch, operation)
+    elif operation == "cross_entropy":
+        toy_operation = functional.cross_entropy_loss
+        torch_operation = torch.nn.functional.cross_entropy
+    else:
+        toy_operation = getattr(tdf, operation)
+        torch_operation = getattr(torch, operation)
+    with tdf.no_grad():
+        shape = toy_operation(*toy_inputs).shape
+    weights = np.linspace(
+        0.3, 1.3, math.prod(shape), dtype=np.float32
+    ).reshape(shape)
+    toy_gradient = tdf.Tensor(weights, backend=backend)
+    torch_gradient = torch.tensor(weights, device="cpu")
 
     def run_toydiff():
-        """Compute one Toydiff iteration with fresh leaf gradients."""
+        """Compute one toydiff iteration with fresh leaf gradients."""
         if tracking:
             for tensor in toy_inputs:
                 tensor.zero_grad()
@@ -201,7 +276,25 @@ def make_case(size, operation, phase, seed, backend="numpy"):
 
 
 def measure_case(size, operation, phase, args):
-    """Validate a case, warm up both backends, and report median timings."""
+    """Check one calculation, then time both implementations.
+
+    Parameters
+    ----------
+    size : int
+        Side length of each square input array.
+    operation : str
+        Function to compare; see OPERATIONS.
+    phase : str
+        Either forward or training.
+    args : argparse.Namespace
+        Backend, seed, thread count, and minimum measurement duration.
+
+    Returns
+    -------
+    dict
+        Input settings, median times, middle-half spreads, and time ratio.
+        Times are milliseconds; the ratio is toydiff divided by PyTorch.
+    """
     from torch.utils.benchmark import Timer
 
     runners, validate = make_case(
@@ -229,6 +322,9 @@ def measure_case(size, operation, phase, args):
         "operation": operation,
         "phase": phase,
         "threads": args.threads,
+        "backend": args.backend,
+        "seed": args.seed,
+        "min_run_time": args.min_run_time,
         "toydiff_ms": toy.median * 1000,
         "pytorch_ms": reference.median * 1000,
         "ratio": toy.median / reference.median,
@@ -238,9 +334,25 @@ def measure_case(size, operation, phase, args):
 
 
 def save_csv(path, rows):
-    """Write timings and middle-half timing ranges to a requested CSV file."""
+    """Save measurements as a CSV, creating the parent directory if needed.
+
+    Parameters
+    ----------
+    path : Path
+        Destination file.
+    rows : list of dict
+        Nonempty measurements with the same keys.
+
+    Returns
+    -------
+    None
+        Write one header and one row per measurement.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(
+            handle, fieldnames=list(rows[0]), lineterminator="\n"
+        )
         writer.writeheader()
         writer.writerows(rows)
 
@@ -255,7 +367,7 @@ def plot_results(path, rows, backend):
     rows : list of dict
         Benchmark measurements in milliseconds.
     backend : str
-        Toydiff storage backend.
+        toydiff storage backend.
 
     Returns
     -------
@@ -272,19 +384,23 @@ def plot_results(path, rows, backend):
             "font.size": 11,
         }
     ):
+        cases = list(dict.fromkeys((r["operation"], r["phase"]) for r in rows))
+        height = math.ceil(len(cases) / 2)
         figure, axes = plt.subplots(
-            2, 2, figsize=(10, 7), constrained_layout=True
+            height,
+            2,
+            figsize=(10, 3 * height),
+            constrained_layout=True,
+            squeeze=False,
         )
-        for axis, (operation, phase) in zip(
-            axes.flat, ((op, mode) for op in OPERATIONS for mode in PHASES)
-        ):
+        for axis, (operation, phase) in zip(axes.flat, cases):
             selected = [
                 r
                 for r in rows
                 if r["operation"] == operation and r["phase"] == phase
             ]
             for key, label, color in [
-                ("toydiff_ms", f"Toydiff ({backend})", "#245681"),
+                ("toydiff_ms", f"toydiff ({backend})", "#245681"),
                 ("pytorch_ms", "PyTorch", "#ab493d"),
             ]:
                 axis.plot(
@@ -296,13 +412,15 @@ def plot_results(path, rows, backend):
                     linewidth=1.5,
                 )
             axis.set(
-                title=f"{operation.capitalize()} — {phase}",
+                title=f"{operation.replace('_', ' ').capitalize()} — {phase}",
                 xlabel="Matrix side length n",
                 ylabel="Median time (ms)",
                 yscale="log",
             )
             axis.grid(alpha=0.25, which="both", linewidth=0.5)
             axis.legend(frameon=False, fontsize=9)
+        for axis in list(axes.flat)[len(cases) :]:
+            axis.set_visible(False)
         path.parent.mkdir(parents=True, exist_ok=True)
         figure.savefig(path, dpi=180)
         plt.close(figure)
@@ -315,6 +433,11 @@ def main(argv=None):
     ----------
     argv : list of str, optional
         Command-line arguments, defaulting to the current process arguments.
+
+    Returns
+    -------
+    None
+        Print timings and save any requested CSV or plot.
     """
     args = parse_arguments(argv)
     configure_threads(args.threads)
@@ -330,15 +453,16 @@ def main(argv=None):
     )
     print(f"Requested thread limit: {args.threads}; seed: {args.seed}")
     print("training = gradient reset + forward + backward; inputs are reused")
-    print("ratio = Toydiff / PyTorch; above 1 means Toydiff took longer")
+    print("ratio = toydiff / PyTorch; above 1 means toydiff took longer")
     print(
         f"{'n':>6} {'operation':>9} {'phase':>9} "
-        f"{'Toydiff ms':>12} {'PyTorch ms':>12} {'ratio':>9}"
+        f"{'toydiff ms':>12} {'PyTorch ms':>12} {'ratio':>9}"
     )
     rows = []
 
+    operations = OPERATIONS if "all" in args.operations else args.operations
     for size in args.sizes:
-        for operation in args.operations:
+        for operation in operations:
             for phase in phases:
                 row = measure_case(size, operation, phase, args)
                 rows.append(row)

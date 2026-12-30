@@ -1,4 +1,4 @@
-"""Store CPU arrays in PyTorch; calculate gradients with Toydiff."""
+"""Store CPU arrays in PyTorch; calculate gradients with toydiff."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from toydiff.dtypes import DType, as_dtype
 
 
 class TorchBackend:
-    """Store CPU arrays in PyTorch; let Toydiff calculate gradients."""
+    """Store CPU arrays in PyTorch; let toydiff calculate gradients."""
 
     name = "torch"
 
@@ -34,6 +34,7 @@ class TorchBackend:
         }
         self.kernels.update(
             sum=self.sum,
+            concatenate=self.concatenate,
             max=self.max,
             min=self.min,
             reshape=self.reshape,
@@ -47,6 +48,353 @@ class TorchBackend:
             uniform=self.uniform,
             normal=self.normal,
         )
+
+        self.kernels.update(
+            mean=self.mean,
+            sigmoid=torch.sigmoid,
+            softmax=self.softmax,
+            log_softmax=self.log_softmax,
+        )
+        self.backward_kernels = dict.fromkeys(
+            "negative exp log sin cos tan tanh sigmoid absolute sign".split(),
+            self._unary_backward,
+        )
+        self.backward_kernels.update(
+            dict.fromkeys(
+                "add subtract multiply divide copy broadcast_to".split(),
+                self._arithmetic_backward,
+            )
+        )
+        self.backward_kernels.update(
+            dict.fromkeys(
+                "sum mean max min std".split(),
+                self._reduction_backward,
+            )
+        )
+        self.backward_kernels.update(
+            dict.fromkeys(
+                "reshape transpose slice where concatenate".split(),
+                self._shape_backward,
+            )
+        )
+        self.backward_kernels.update(
+            power=self._power_backward,
+            maximum=self._extreme_backward,
+            minimum=self._extreme_backward,
+            matmul=self._matmul_backward,
+            softmax=self._normalized_backward,
+            log_softmax=self._normalized_backward,
+        )
+
+    def _arithmetic_backward(
+        self,
+        index: int,
+        inputs: tuple[torch.Tensor, ...],
+        output: torch.Tensor,
+        gradient: torch.Tensor,
+        attributes: dict[str, Any],
+    ) -> torch.Tensor:
+        """Pass through or scale gradients for basic arithmetic.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of torch.Tensor
+            Saved input arrays, treated as read-only.
+        output, gradient : torch.Tensor
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        torch.Tensor
+            One contribution before broadcast dimensions are summed.
+            The result may be a view; the engine owns gradient copies.
+        """
+        operation = attributes["_op"]
+        if operation in {"add", "copy", "broadcast_to"}:
+            return gradient
+        if operation == "subtract":
+            return gradient if index == 0 else -gradient
+        if operation == "multiply":
+            return gradient * inputs[1 - index]
+        if index == 0:
+            return gradient / inputs[1]
+        return -gradient * inputs[0] / inputs[1].square()
+
+    def _power_backward(
+        self,
+        index: int,
+        inputs: tuple[torch.Tensor, ...],
+        output: torch.Tensor,
+        gradient: torch.Tensor,
+        attributes: dict[str, Any],
+    ) -> torch.Tensor:
+        """Differentiate powers, preserving zero and negative-base rules.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of torch.Tensor
+            Saved input arrays, treated as read-only.
+        output, gradient : torch.Tensor
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        torch.Tensor
+            Base or exponent contribution; invalid real derivatives retain NaNs.
+            The result may be a view; the engine owns gradient copies.
+        """
+        base, exponent = inputs
+        if index == 0:
+            safe = torch.where(exponent == 0, 1, base)
+            return gradient * exponent * torch.pow(safe, exponent - 1)
+        positive = base > 0
+        safe = torch.where(positive, base, 1)
+        derivative = torch.where(positive, output, 0) * safe.log()
+        at_zero = torch.where(
+            exponent.isnan(), math.nan, torch.where(exponent < 0, -math.inf, 0)
+        )
+        derivative = torch.where(base == 0, at_zero, derivative)
+        return gradient * torch.where(
+            (base < 0) | base.isnan(), math.nan, derivative
+        )
+
+    def _extreme_backward(
+        self,
+        index: int,
+        inputs: tuple[torch.Tensor, ...],
+        output: torch.Tensor,
+        gradient: torch.Tensor,
+        attributes: dict[str, Any],
+    ) -> torch.Tensor:
+        """Choose winning inputs, split ties, and preserve NaN gradients.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of torch.Tensor
+            Saved input arrays, treated as read-only.
+        output, gradient : torch.Tensor
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        torch.Tensor
+            Weighted contribution for the requested input.
+            The result may be a view; the engine owns gradient copies.
+        """
+        left, right = inputs[index], inputs[1 - index]
+        winner = (
+            left > right if attributes["_op"] == "maximum" else left < right
+        )
+        weight = torch.where(left == right, 0.5, winner.to(output.dtype))
+        weight = torch.where(left.isnan() | right.isnan(), 1, weight)
+        return gradient * weight
+
+    def _reduction_backward(
+        self,
+        index: int,
+        inputs: tuple[torch.Tensor, ...],
+        output: torch.Tensor,
+        gradient: torch.Tensor,
+        attributes: dict[str, Any],
+    ) -> torch.Tensor:
+        """Spread a reduced gradient using views where possible.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of torch.Tensor
+            Saved input arrays, treated as read-only.
+        output, gradient : torch.Tensor
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        torch.Tensor
+            Input-shaped contribution, with ties shared for extreme values.
+            The result may be a view; the engine owns gradient copies.
+        """
+        data = inputs[0]
+        axes = attributes["axis"]
+        shape = tuple(1 if i in axes else n for i, n in enumerate(data.shape))
+        incoming = gradient.reshape(shape)
+        operation = attributes["_op"]
+        count = math.prod(data.shape[i] for i in axes)
+        if operation == "sum":
+            return incoming.expand(data.shape)
+        if operation == "mean":
+            return (incoming / count).expand(data.shape)
+        expanded = output.reshape(shape)
+        if operation in {"max", "min"}:
+            winners = (data == expanded).to(output.dtype)
+            total = winners.sum(dim=axes, keepdim=True) if axes else winners
+            return incoming * winners / total
+        safe = torch.where(expanded == 0, 1, expanded)
+        divisor = max(count - attributes.get("ddof", 0), 0)
+        mean = data.mean(dim=axes, keepdim=True) if axes else data
+        derivative = (data - mean) / (divisor * safe)
+        return incoming * torch.where(expanded == 0, 0, derivative)
+
+    def _shape_backward(
+        self,
+        index: int,
+        inputs: tuple[torch.Tensor, ...],
+        output: torch.Tensor,
+        gradient: torch.Tensor,
+        attributes: dict[str, Any],
+    ) -> torch.Tensor:
+        """Undo rearrangement, indexing, joining, or branch selection.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of torch.Tensor
+            Saved input arrays, treated as read-only.
+        output, gradient : torch.Tensor
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        torch.Tensor
+            Contribution before the engine sums broadcast dimensions.
+            The result may be a view; the engine owns gradient copies.
+        """
+        operation = attributes["_op"]
+        if operation == "reshape":
+            order = attributes.get("order", "C")
+            if order != "F":
+                return gradient.reshape(inputs[0].shape)
+            return self.reshape(gradient, inputs[0].shape, order=order)
+        if operation == "transpose":
+            axes = attributes.get("axes")
+            axes = (
+                tuple(reversed(range(inputs[0].ndim)))
+                if axes is None
+                else axes
+            )
+            axes = tuple(axis % inputs[0].ndim for axis in axes)
+            return gradient.permute(
+                tuple(axes.index(i) for i in range(len(axes)))
+            )
+        if operation == "slice":
+            return self.scatter_add(
+                gradient, tuple(inputs[0].shape), attributes["key"]
+            )
+        if operation == "where":
+            return torch.where(
+                inputs[0],
+                gradient if index == 1 else 0,
+                gradient if index == 2 else 0,
+            )
+        axis, offsets = attributes["axis"], attributes["offsets"]
+        return gradient.narrow(
+            axis, offsets[index], offsets[index + 1] - offsets[index]
+        )
+
+    def _matmul_backward(
+        self,
+        index: int,
+        inputs: tuple[torch.Tensor, ...],
+        output: torch.Tensor,
+        gradient: torch.Tensor,
+        attributes: dict[str, Any],
+    ) -> torch.Tensor:
+        """Calculate matrix-product gradients using native views and products.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of torch.Tensor
+            Saved input arrays, treated as read-only.
+        output, gradient : torch.Tensor
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        torch.Tensor
+            Contribution including any batch dimensions to sum in the engine.
+            The result may be a view; the engine owns gradient copies.
+        """
+        left, right = inputs
+        a = left.unsqueeze(0) if left.ndim == 1 else left
+        b = right.unsqueeze(-1) if right.ndim == 1 else right
+        if left.ndim == 1 and right.ndim == 1:
+            incoming = gradient.reshape(1, 1)
+        elif left.ndim == 1:
+            incoming = gradient.unsqueeze(-2)
+        elif right.ndim == 1:
+            incoming = gradient.unsqueeze(-1)
+        else:
+            incoming = gradient
+        contribution = (
+            incoming @ b.transpose(-1, -2)
+            if index == 0
+            else a.transpose(-1, -2) @ incoming
+        )
+        if inputs[index].ndim == 1:
+            contribution = contribution.squeeze(-2 if index == 0 else -1)
+        return contribution
+
+    def _normalized_backward(
+        self,
+        index: int,
+        inputs: tuple[torch.Tensor, ...],
+        output: torch.Tensor,
+        gradient: torch.Tensor,
+        attributes: dict[str, Any],
+    ) -> torch.Tensor:
+        """Calculate softmax or log-softmax derivatives directly.
+
+        Parameters
+        ----------
+        index : int
+            Position of the input receiving this contribution.
+        inputs : tuple of torch.Tensor
+            Saved input arrays, treated as read-only.
+        output, gradient : torch.Tensor
+            Saved result and arriving gradient, both read-only.
+        attributes : dict of str to object
+            Forward options; _op gives the operation name.
+
+        Returns
+        -------
+        torch.Tensor
+            Input-shaped contribution along the saved normalization axes.
+            The result may be a view; the engine owns gradient copies.
+        """
+        axes = attributes["axis"]
+        logarithmic = attributes["_op"] == "log_softmax"
+        if len(axes) == 1 and not logarithmic:
+            return torch.ops.aten._softmax_backward_data(
+                gradient, output, axes[0], output.dtype
+            )
+        # separate operations preserve small half-precision gradients near zero
+        if logarithmic:
+            total = gradient.sum(dim=axes, keepdim=True) if axes else gradient
+            return gradient - output.exp() * total
+        weighted = gradient * output
+        total = weighted.sum(dim=axes, keepdim=True) if axes else weighted
+        return output * (gradient - total)
 
     def array(
         self, value: Any, dtype: DType, copy: bool = True
@@ -132,44 +480,6 @@ class TorchBackend:
         """
         return data.detach().clone()
 
-    def equal(self, left: Any, right: Any) -> bool:
-        """Compare values and metadata using only PyTorch primitives.
-
-        Parameters
-        ----------
-        left : object
-            Array stored by this backend.
-        right : object
-            Array stored by this backend.
-
-        Returns
-        -------
-        bool
-            True only when shape, dtype, and values match exactly; matching
-            NaNs count as equal.
-
-        Notes
-        -----
-        Positive and negative zero are distinguished because their signs can
-        affect division and other later computations. Matching NaNs are treated
-        as unchanged, irrespective of their payload or sign.
-        """
-        if left.shape != right.shape or left.dtype != right.dtype:
-            return False
-
-        matching = (
-            torch.all(
-                (left != 0) | (torch.signbit(left) == torch.signbit(right))
-            )
-            if left.is_floating_point()
-            else True
-        )
-        return bool(matching) and bool(
-            torch.all(
-                (left == right) | (torch.isnan(left) & torch.isnan(right))
-            )
-        )
-
     def assign(self, destination: Any, source: Any) -> None:
         """Copy values into the original backend array.
 
@@ -241,7 +551,131 @@ class TorchBackend:
             operation. The engine decides whether a calculation from simpler
             operations exists.
         """
+        if operation in {"softmax", "log_softmax"}:
+            axis = attributes.get("axis")
+            if not isinstance(axis, int) and not (
+                isinstance(axis, tuple) and len(axis) == 1
+            ):
+                return None
         return self.kernels.get(operation)
+
+    def mean(
+        self,
+        data: torch.Tensor,
+        axis: int | tuple[int, ...] | None = None,
+        keepdims: bool = False,
+    ) -> torch.Tensor:
+        """Average selected dimensions, preserving empty-axis behavior.
+
+        Parameters
+        ----------
+        data : torch.Tensor
+            Input array without PyTorch gradient history.
+        axis : int, tuple of int, or None, optional
+            Dimensions to combine. An empty tuple combines none.
+        keepdims : bool, optional
+            Keep combined dimensions with length one.
+
+        Returns
+        -------
+        torch.Tensor
+            Mean values, or a copy when no dimensions are selected.
+        """
+        return (
+            data.clone()
+            if axis == ()
+            else data.mean(dim=axis, keepdim=keepdims)
+        )
+
+    def softmax(
+        self, data: torch.Tensor, axis: int | tuple[int]
+    ) -> torch.Tensor:
+        """Turn one dimension of scores into probabilities.
+
+        Parameters
+        ----------
+        data : torch.Tensor
+            Scores without PyTorch gradient history.
+        axis : int or tuple of int
+            One normalized dimension. Lookup selects the shared formula for
+            other axis selections.
+
+        Returns
+        -------
+        torch.Tensor
+            Probabilities with the input shape.
+        """
+        return torch.softmax(
+            data, dim=axis[0] if isinstance(axis, tuple) else axis
+        )
+
+    def log_softmax(
+        self, data: torch.Tensor, axis: int | tuple[int]
+    ) -> torch.Tensor:
+        """Calculate log probabilities directly along one dimension.
+
+        Parameters
+        ----------
+        data : torch.Tensor
+            Scores without PyTorch gradient history.
+        axis : int or tuple of int
+            One normalized dimension, selected by lookup.
+
+        Returns
+        -------
+        torch.Tensor
+            Log probabilities without taking the log of rounded probabilities.
+        """
+        return torch.log_softmax(
+            data, dim=axis[0] if isinstance(axis, tuple) else axis
+        )
+
+    def _unary_backward(
+        self,
+        index: int,
+        inputs: tuple[torch.Tensor, ...],
+        output: torch.Tensor,
+        gradient: torch.Tensor,
+        attributes: dict[str, Any],
+    ) -> torch.Tensor:
+        """Calculate one-value derivatives without invoking autograd.
+
+        Parameters
+        ----------
+        index : int
+            Input position, always zero.
+        inputs : tuple of torch.Tensor
+            Saved input array used when the derivative depends on its values.
+        output, gradient : torch.Tensor
+            Saved result and arriving gradient.
+        attributes : dict of str to object
+            Forward options; _op gives the one-value operation name.
+
+        Returns
+        -------
+        torch.Tensor
+            Independent derivative contribution with no gradient history.
+        """
+        operation = attributes["_op"]
+        data = inputs[0]
+        if operation == "negative":
+            return -gradient
+        if operation == "exp":
+            return gradient * output
+        if operation == "log":
+            return gradient / data
+        if operation == "sin":
+            return gradient * data.cos()
+        if operation == "cos":
+            return -gradient * data.sin()
+        if operation == "tan":
+            return gradient / data.cos().square()
+        if operation == "absolute":
+            return gradient * data.sign()
+        if operation == "sign":
+            return gradient * 0
+        kernel = getattr(torch.ops.aten, operation + "_backward")
+        return kernel(gradient, output)
 
     def sum(
         self,
@@ -573,6 +1007,23 @@ class TorchBackend:
             requested dimensions and dtype.
         """
         return torch.randn(tuple(shape), dtype=getattr(torch, str(dtype)))
+
+    def concatenate(self, *data: torch.Tensor, axis: int = 0) -> torch.Tensor:
+        """Join backend arrays along one existing dimension.
+
+        Parameters
+        ----------
+        *data : torch.Tensor
+            Arrays with matching shapes outside axis.
+        axis : int, optional
+            Dimension to join.
+
+        Returns
+        -------
+        torch.Tensor
+            Joined array in separate storage.
+        """
+        return torch.cat(data, dim=axis)
 
 
 def create_backend() -> TorchBackend:

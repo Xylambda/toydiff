@@ -7,6 +7,7 @@ objects and saves the derivative rules.
 from __future__ import annotations
 
 from math import prod
+from numbers import Integral
 from typing import Any, Callable
 
 from toydiff.backends import Backend
@@ -110,7 +111,7 @@ def _constant(backend: Backend, data: Any, value: float | int) -> Any:
 
 
 def _subtract(backend: Backend, left: Any, right: Any) -> Any:
-    """Compose subtraction from addition and negation.
+    """Subtract by adding the negative of the second input.
 
     Parameters
     ----------
@@ -136,7 +137,7 @@ def _mean(
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
 ) -> Any:
-    r"""Reduce a sum using the exact selected sample count.
+    r"""Calculate a mean by dividing a sum by its number of values.
 
     Parameters
     ----------
@@ -152,8 +153,8 @@ def _mean(
     Returns
     -------
     object
-        Native mean buffer with the selected axes removed, or retained as
-        singleton dimensions when keepdims is true.
+        Mean values in backend storage. Summed dimensions disappear unless
+        keepdims is true, in which case their length becomes one.
 
     Notes
     -----
@@ -164,6 +165,8 @@ def _mean(
     Here N is the product of reduced dimension sizes.
     """
     shape = backend.shape(data)
+    if isinstance(axis, Integral):
+        axis = (int(axis),)
     axes = tuple(range(len(shape))) if axis is None else axis
     count = prod(shape[index] for index in axes)
     total = execute(backend, "sum", data, axis=axes, keepdims=keepdims)
@@ -177,7 +180,7 @@ def _std(
     keepdims: bool = False,
     ddof: int = 0,
 ) -> Any:
-    r"""Compose corrected standard deviation without changing its logical VJP.
+    r"""Calculate standard deviation using simpler operations.
 
     Parameters
     ----------
@@ -195,8 +198,8 @@ def _std(
     Returns
     -------
     object
-        Native corrected-standard-deviation buffer, following the reduction
-        shape selected by axis and keepdims.
+        Standard deviation in backend storage. Its shape follows axis and
+        keepdims, just as a sum does.
 
     Notes
     -----
@@ -205,6 +208,8 @@ def _std(
         s = \sqrt{\frac{\sum_i (x_i-\mu)^2}{\max(N-\mathrm{ddof},0)}}
     """
     shape = backend.shape(data)
+    if isinstance(axis, Integral):
+        axis = (int(axis),)
     axes = tuple(range(len(shape))) if axis is None else axis
     count = prod(shape[index] for index in axes)
     center = execute(
@@ -227,7 +232,7 @@ def _std(
 
 
 def _sigmoid(backend: Backend, data: Any) -> Any:
-    r"""Use a nonpositive exponential argument on both sign branches.
+    r"""Calculate sigmoid without overflowing the exponential.
 
     Parameters
     ----------
@@ -270,7 +275,7 @@ def _normalized(
     axis: int | tuple[int, ...] | None,
     logarithmic: bool,
 ) -> Any:
-    """Shift scores before exponentiation, preserving normalization axes.
+    """Subtract the largest score before taking exponentials.
 
     Parameters
     ----------
@@ -311,7 +316,7 @@ def _normalized(
 def _softmax(
     backend: Backend, data: Any, axis: int | tuple[int, ...] | None = None
 ) -> Any:
-    """Compose stable probabilities from extrema, exponentials, and a sum.
+    """Turn scores into probabilities without overflowing.
 
     Parameters
     ----------
@@ -334,7 +339,7 @@ def _softmax(
 def _log_softmax(
     backend: Backend, data: Any, axis: int | tuple[int, ...] | None = None
 ) -> Any:
-    """Compose stable log probabilities without logging underflowed values.
+    """Calculate log probabilities without taking the log of rounded zeros.
 
     Parameters
     ----------

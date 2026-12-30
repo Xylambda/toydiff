@@ -13,6 +13,7 @@
 *~
 *skills/
 .Python
+.DS_Store
 .cache
 .coverage
 .coverage.*

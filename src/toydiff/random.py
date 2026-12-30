@@ -20,8 +20,8 @@ def rand(
 
     Parameters
     ----------
-    shape : tuple of int
-        Requested dimensions.
+    shape : int or tuple of int
+        Shape; an integer gives the length of a vector.
     track_gradient : bool, optional
         Whether to calculate gradients for this tensor.
     backend : str or Backend, optional

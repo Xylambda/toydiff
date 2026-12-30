@@ -1,4 +1,4 @@
-Using Toydiff
+Using toydiff
 *************
 
 Install and activate
@@ -36,6 +36,24 @@ want the combined dimension to remain, with length one.
 Python values use float32 by default. Arrays keep their dtype, which is
 the kind and precision of their numbers. Set ``dtype="float64"`` when you
 need more precision.
+
+``tdf.zeros_like(x)`` and the other ``*_like`` factories use the shape,
+backend, and dtype of ``x``. Dividing two integer tensors gives float64.
+Iterating over a tensor yields slices that keep their gradient history.
+
+Operations accept the options in their signatures. For example, to sum
+only positive values, choose them with ``where`` before reducing:
+
+.. code-block:: python
+
+   scores = tdf.Tensor([-2.0, 3.0], track_gradient=True)
+   total = tdf.where(scores > 0, scores, 0).sum()
+   total.backward()
+   print(scores.gradient.tolist())  # [0.0, 1.0]
+
+The negative score contributed zero, so changing it slightly leaves the
+sum unchanged. For scaled addition, write ``x + 3 * scores`` so backward
+also sees the factor of three.
 
 Find a derivative
 -----------------
@@ -79,7 +97,7 @@ creating your tensors and model:
        print(x.gradient.tolist())  # [4.0]
 
 NumPy is the default. PyTorch needs the optional dependency, installed with
-``pip install '.[torch]'``. Toydiff calculates gradients on both backends.
+``pip install '.[torch]'``. toydiff calculates gradients on both backends.
 
 The context affects new tensors. Existing tensors stay on their original
 backend. Use ``x.to_backend("torch")`` to make a copy on another backend.
@@ -119,13 +137,13 @@ The runnable version is ``examples/backend_example.py``.
 Read and edit values
 --------------------
 
-``tolist()`` returns ordinary Python values. ``numpy()`` and ``value`` share
-memory with the tensor, so editing that array changes the tensor too.
+``tolist()`` returns ordinary Python values. ``numpy()`` and ``value`` return
+separate NumPy arrays. Editing those arrays leaves the tensor unchanged.
 
 Use ``assign(values)`` to update a tensor on either backend. The shape must
 match. Integer storage rejects floating-point assignments to avoid truncation.
 ``detach()`` makes a separate copy with no gradient history. ``copy()`` makes
 a separate copy that still passes gradients to the original.
 
-Do not change values needed by a pending backward call. Toydiff saves copies
+Do not change values needed by a pending backward call. toydiff records write counters
 to detect such edits and raises an error before adding any gradients.

@@ -117,8 +117,8 @@ def test_training_steps_match_pytorch():
 
     actual = Linear(2, 1, bias=True)
     expected = torch.nn.Linear(2, 1)
-    actual.weights.value[:] = [[0.2, -0.3]]
-    actual.bias.value[:] = [0.1]
+    actual.weights.assign([[0.2, -0.3]])
+    actual.bias.assign([0.1])
     with torch.no_grad():
         expected.weight.copy_(torch.tensor(actual.weights.numpy()))
         expected.bias.copy_(torch.tensor(actual.bias.numpy()))

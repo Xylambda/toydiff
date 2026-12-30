@@ -5,120 +5,75 @@ versioning history and are retained for reference.
 
 ## Unreleased
 
+- Reuse backend arrays when their dtype matches and wrap prepared results
+  directly, avoiding repeated internal conversions. Public tensor construction
+  still copies inputs; NumPy scalar results become writable arrays in the adapter.
+- Use a common direct path for single-Tensor operations while preserving axis,
+  option, dtype, tracking, and mutation checks.
+- Add 142 approved forward-path cases without modifying existing tests.
+
+- Add specialized NumPy and PyTorch backward implementations for all 32 logical
+  derivative rules, including reductions, matrix products, normalization,
+  shape changes, and indexing. Preserve the shared formulas for other backends.
+- Extend the approved dispatch comparisons by 250 cases; preserve existing
+  high-level tests and numerical tolerances.
+- Fix NaN propagation in power exponent gradients on native and shared routes.
+  Avoid reciprocal overflow in the shared logarithm derivative.
+- Keep log-softmax's direct array formula to preserve float16 cancellation
+  accuracy instead of selecting the fused backward kernel.
+
+- Require every backend primitive at registration and selection, reporting all
+  missing or noncallable functions before tensor values are stored.
+- Calculate shared derivatives on backend arrays and allow optional native
+  backward functions. Keep mutation checks and gradient accumulation in the engine.
+- Use native PyTorch mean, sigmoid, single-axis softmax/log-softmax, and
+  tanh/sigmoid derivatives; replace generic squaring in shared derivative rules.
+- Add 175 approved contract and backward-dispatch cases; retain the existing
+  high-level and numerical comparison tests unchanged. Update one existing
+  contract test to expect earlier rejection.
+- Expand the standalone Python-list adapter to provide all required primitives
+  for its documented scalar/vector scope, and explain both dispatch routes.
+
 ### Added
 
-- Optional Matplotlib benchmark plots for both storage backends, plus profiling
-  of matching Toydiff and direct PyTorch training loops.
-
-- A short usage guide, a design guide, and separate Sphinx API pages. Build
-  their HTML in `docs/_build/html/`, which Git ignores.
-- `unref` in the development environment, with a check documented in the
-  README and agent guide. Its public-method exceptions are limited to Tensor.
-- 319 additional audit cases, bringing the suite to 1,018 tests, covering
-  multi-backend regressions for empty normalization, low precision,
-  dtype promotion, indexing, gradient lifecycle, and optimizer preflight.
-- Complete result and yield descriptions for public APIs and internal helpers,
-  with explanations of shape rules, ownership, mutation, and gradient flow,
-  plus executable docstring examples.
-- A runnable backend training example, explicit backend settings in README
-  examples, complete function parameter descriptions, and type annotations
-  for function signatures, tensor state, and numerical intermediates.
-- A portable dtype/storage contract, lazy backend selection, and independent
-  NumPy and PyTorch CPU adapters. The engine owns derivatives on both.
-- Shared native-or-composed dispatch for mean, standard deviation, sigmoid,
-  softmax, and log-softmax, with one gradient rule per logical operation.
-- Sphinx API configuration with rendered `.. math::` equations and inline
-  math, plus README benchmark results and backend usage/contracts.
-
-- Expanded the suite to 699 repeatable cases comparing library values and
-  gradients with PyTorch, including a complete training loop. All cases
-  pass. They remain unchanged during the backend migration.
-- Coverage for tensor behavior, broadcasting, reductions, neural network
-  layers, losses, optimizers, initialization, and supporting utilities.
-- Agent instructions to keep this changelog current and create Markdown
-  files only when explicitly requested. Findings are reported in chat.
-- A CPU benchmark for addition and matrix multiplication over configurable
-  matrix sizes, with forward and complete forward/backward timings,
-  correctness checks, warmups, medians, ratios, and optional CSV output.
-- A benchmark command integration test checking every requested case and
-  validating the exported measurements without fixed speed expectations.
-- Mathematical notes beside operations, layers, losses, optimizers, and
-  initializers, covering formulas, gradients, shapes, and edge conventions.
+- NumPy/SciPy and optional PyTorch CPU backends, explicit transfers, and
+  support for custom backends. Both built-in backends use toydiff derivatives.
+- `no_grad`, numerical `gradcheck`, `stack`, `concatenate`, `squeeze`, and
+  `unsqueeze`. Tensor iteration now yields differentiable slices.
+- Guides for automatic differentiation, model training, and a Python-list
+  backend. The benchmark guide compares ten operations with direct PyTorch.
+- Regression coverage for gradient safety, numerical precision, parameter
+  replacement, transfers, and backend consistency.
 
 ### Fixed
 
-- Float16 reductions and normalization use float32 working values, preserving
-  float16 results and gradients without overflowing large sample counts.
-- Empty softmax/log-softmax groups, exhausted standard-deviation divisors,
-  zero-base exponent gradients, and NaN extrema follow explicit conventions.
-- Boolean/numerical scalar promotion, Tensor mask and repeated indexing,
-  reversed and non-native-endian host arrays, and integer index assignment.
-- Automatic reshape-order gradients retain the original forward memory layout.
-- Non-leaf tracking changes and ambiguous tensor truth values are rejected;
-  leaf tracking choices are captured when graph edges are created.
-- Backward validates mutations, including signed zeros, before accumulating
-  any gradients; replacing shape or dtype clears incompatible stored gradients.
-- SGD validates all gradients, storage ownership, and momentum shapes before
-  updating any parameters or optimizer state.
-- Integer and boolean gradient tracking is rejected before differentiation.
-  Legacy value replacement reads dtype/shape from actual storage.
-- Shape errors and empty-reduction validation are consistent across adapters.
-- Mutable index and permutation arguments are captured for backward, so
-  later caller edits cannot change the forward calculation's derivative.
-
-- Gradient tracking for constants and inactive branches, repeated backward
-  accumulation, and derivatives of fixed powers at negative or zero bases.
-- Detection of operands and outputs changed after forward evaluation,
-  including changes through raw NumPy arrays.
-- Axis-aware reductions, exact-tie gradients, standard deviation sample
-  counts, and zero-variance gradients.
-- Vector and batched matrix-product gradients, repeated-index slicing,
-  column-major reshape, and negative transpose axes.
-- Dtype preservation in operations, factories, gradients, and initializers;
-  comparisons now return booleans and accept scalar operands.
-- ReLU's derivative at zero, stable softmax/log-softmax/softmin/tanh,
-  normalization axes, signed MAE gradients, and batched cross entropy.
-- Independent persistent SGD momentum, missing-gradient handling, and
-  validation of gradient shapes and optimizer settings.
-- Differentiable tensor copying, validated atomic parameter loading,
-  hierarchical parameter discovery, and shared-module traversal.
-- Kaiming fan-in for convolution weights, test-input helper counts, and
-  errors that were constructed without being raised.
-- Legacy tests now request their required input count and compare matching
-  dtypes without relaxing numerical tolerances.
+- Backward checks writes before changing gradients. Failed indexed writes
+  leave the original values and calculation history intact.
+- Mixed-dtype power gradients use the forward calculation's precision.
+  Integer division returns float64 on both backends. Assigning Python floats
+  to float64 tensors preserves their precision.
+- Replacing a linear layer's weight or bias updates its registered parameters.
+  `weight` and `weights` name the same matrix.
+- Mean and standard deviation fallbacks accept integer axes. The comparison
+  helper accepts vector lengths and scalar shapes.
+- Corrected broadcast, matrix, indexing, reduction, and normalization
+  derivatives, repeated backward calls, and SGD momentum handling.
 
 ### Changed
 
-- Shortened the README and docstrings, keeping parameters, results, math,
-  and examples while replacing dense internal language.
-- Reused the normal operation path for `where`, simplified backward and SGD
-  loops, and removed a duplicate gradient helper and unused backend setup.
-- Removed unused model training state and redundant exception constructors;
-  exceptions use Python's standard message handling.
-- Replaced the operation inheritance hierarchy in normal execution with one
-  application path and one acyclic gradient record. Existing operation
-  inspection entry points remain thin compatibility adapters.
-- Moved numerical storage, kernels, random generation, and NumPy/SciPy
-  imports out of the engine, layers, optimizers, and initializers.
-- Tensor dtype metadata uses portable string enums; repr reports metadata
-  without forcing a host data export. Existing NumPy dtype inputs and legacy
-  factory defaults remain accepted.
-- Added explicit factory backend contexts and backend transfers. Transfers
-  create independent leaves; mixed-backend arithmetic never transfers data
-  silently. First-order eager CPU execution remains the supported model.
-- Copying a Tensor without an explicit backend preserves its storage owner,
-  even inside another factory context. Indexed writes now reject floating
-  values into integer storage, consistently with `assign()`.
-
-- NumPy inputs retain their dtype when `Tensor` has no explicit dtype;
-  ordinary Python inputs and factory defaults use float32.
-- Model state dictionaries use hierarchical names and independent tensor
-  snapshots. Probability-target cross entropy defaults to class axis one
-  for batches and axis zero for unbatched inputs.
-- Clarified agent rules for authorization, mathematical explanations,
-  whitespace, benchmark fairness, and pull request titles and messages.
-- Applied source docstring, comment, and control-flow spacing conventions
-  without changing library computation.
+- Import operations from `toydiff` or `toydiff.ops`. Public operations reject
+  unsupported backend options such as `out`, masked sums, and scaled addition.
+- `Tensor` manages its own graph metadata. Pass `track_gradient` by keyword.
+  The `*_like` factories inherit the source dtype by default.
+- Removed the old operation adapters, `draw_graph`, `gradient_collapse`,
+  the backend snapshot comparison method, and the unused `keepdims` option
+  on softmax, log-softmax, and softmin. Use `assign` or indexing to edit a
+  tensor; `numpy()` and `value` return independent copies.
+- The docs and profile extras install PyTorch. Removed unused profiling
+  dependencies, historical profiles, and the duplicate regression notebook.
+- Backward reuses validated tensors and computes concatenation offsets once.
+  Transfers between built-in backends avoid converting arrays to Python lists.
+  Updated the benchmark tables, plots, and underlying measurements.
 
 ## 0.0.0 — 2026-12-29
 

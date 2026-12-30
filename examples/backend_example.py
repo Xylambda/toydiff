@@ -1,7 +1,7 @@
 """Train the same small linear model with NumPy or PyTorch storage.
 
 Run ``python examples/backend_example.py --backend numpy`` or select ``torch``.
-Toydiff computes the gradients in both cases.
+toydiff computes the gradients in both cases.
 """
 
 import argparse
@@ -44,7 +44,10 @@ def train(backend: str = "numpy") -> float:
             loss.backward()
             optimizer.step()
 
-        final_loss: float = float(mse_loss(model(inputs), targets).tolist())
+        with tdf.no_grad():
+            final_loss: float = float(
+                mse_loss(model(inputs), targets).tolist()
+            )
         print(
             f"Backend: {backend}; final mean squared error: {final_loss:.8f}"
         )

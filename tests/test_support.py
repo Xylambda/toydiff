@@ -8,7 +8,7 @@ import toydiff as tdf
 from tests.helpers import assert_close, tensor_pair
 from toydiff.nn.init import kaiming_uniform
 from toydiff.testing import generate_input
-from toydiff.utils import draw_graph, gradient_collapse, topological_sort
+from toydiff.utils import topological_sort
 
 
 @pytest.mark.parametrize("name", ["zeros", "ones", "empty"])
@@ -152,23 +152,19 @@ def test_gradient_collapse_against_broadcast_autograd(shapes):
     """Broadcast gradient reduction should match reference leaf gradients."""
     left = np.ones(shapes[0], dtype=np.float32)
     right = np.ones(shapes[1], dtype=np.float32)
-    _, reference_left = tensor_pair(left)
-    _, reference_right = tensor_pair(right)
+    actual_left, reference_left = tensor_pair(left)
+    actual_right, reference_right = tensor_pair(right)
     output = reference_left + reference_right
     weights = torch.arange(1, output.numel() + 1, dtype=torch.float32)
     weights = weights.reshape(output.shape)
     output.backward(weights)
-    gradient_left, gradient_right = gradient_collapse(
-        left, right, weights.numpy(), weights.numpy()
+    (actual_left + actual_right).backward(weights.numpy())
+    np.testing.assert_allclose(
+        actual_left.gradient.numpy(), reference_left.grad.numpy()
     )
-    np.testing.assert_allclose(gradient_left, reference_left.grad.numpy())
-    np.testing.assert_allclose(gradient_right, reference_right.grad.numpy())
-
-
-def test_graph_drawing_is_explicitly_unimplemented():
-    """The graph visualizer should clearly advertise its current limitation."""
-    with pytest.raises(NotImplementedError):
-        draw_graph(tdf.Tensor([1.0]))
+    np.testing.assert_allclose(
+        actual_right.gradient.numpy(), reference_right.grad.numpy()
+    )
 
 
 @pytest.mark.parametrize("count", [-1, 1.5])

@@ -4,8 +4,7 @@ Utilities and errors
 Graph traversal
 ---------------
 
-These helpers walk calculation history or support older array-based calls.
-Graph drawing is a placeholder and raises NotImplementedError.
+``topological_sort`` visits each input before the results that depend on it.
 
 .. automodule:: toydiff.utils
    :members:
@@ -13,7 +12,7 @@ Graph drawing is a placeholder and raises NotImplementedError.
 Comparison inputs
 -----------------
 
-The testing helper creates matching Toydiff and PyTorch inputs.
+The testing helper creates matching toydiff and PyTorch inputs.
 
 .. automodule:: toydiff.testing
    :members:
@@ -23,3 +22,8 @@ Errors
 
 .. automodule:: toydiff.exceptions
    :members:
+
+Check a derivative numerically
+------------------------------
+
+.. autofunction:: toydiff.gradcheck.gradcheck

@@ -26,8 +26,7 @@ def test_activations(name, data):
 
 @pytest.mark.parametrize("name", ["softmax", "log_softmax", "softmin"])
 @pytest.mark.parametrize("axis", [None, 0, 1, -1])
-@pytest.mark.parametrize("keepdims", [False, True])
-def test_normalized_activations(name, axis, keepdims):
+def test_normalized_activations(name, axis):
     """Axis normalization must preserve input shape and weighted gradients."""
     data = [[-0.8, 0.4, 1.2], [0.2, -0.3, 0.7]]
 
@@ -39,7 +38,7 @@ def test_normalized_activations(name, axis, keepdims):
         return function(x, dim=axis)
 
     compare_operation(
-        lambda x: getattr(functional, name)(x, axis=axis, keepdims=keepdims),
+        lambda x: getattr(functional, name)(x, axis=axis),
         reference,
         [data],
     )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import warnings
 from numbers import Integral
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
 
 from toydiff.backends import Backend, get_backend
 from toydiff.dtypes import DType, as_dtype
@@ -15,7 +15,11 @@ from toydiff.exceptions import (
     NullBackwardFunctionError,
     ZeroGradientError,
 )
+from toydiff.grad_mode import no_grad
 from toydiff.utils import topological_sort
+
+if TYPE_CHECKING:
+    from toydiff.ops import _Node
 
 
 class Tensor:
@@ -27,14 +31,8 @@ class Tensor:
         Values to copy.
     dtype : dtype or str, optional
         Arrays keep their dtype. Python values default to float32.
-    is_leaf : bool, optional
-        Whether the tensor was created directly.
     track_gradient : bool, optional
         Whether to calculate gradients; requires floating-point values.
-    parents : list of Tensor, optional
-        Input tensors, set automatically for calculated results.
-    op_name : str, optional
-        Operation name for a calculated result.
     backend : str or Backend, optional
         Where to store values. Tensor inputs keep their backend by default;
         other inputs use the current choice.
@@ -57,7 +55,7 @@ class Tensor:
 
     G gives each output's weight. J contains the derivatives of y with respect
     to x. Backward applies these derivatives without building J. Leaf gradients
-    add up across calls. Saved copies detect edits to values needed by a
+    add up across calls. Write counters detect edits to values needed by a
     pending backward call.
 
     Examples
@@ -72,7 +70,7 @@ class Tensor:
     _data: Any
     is_leaf: bool
     _tracking: bool
-    parents: list[Tensor] | None
+    _version: int
     op_name: str | None
     gradient: Tensor | None
     backward_fn: _Node | None
@@ -83,7 +81,7 @@ class Tensor:
         "_data",
         "is_leaf",
         "_tracking",
-        "parents",
+        "_version",
         "op_name",
         "gradient",
         "backward_fn",
@@ -95,14 +93,11 @@ class Tensor:
         self,
         value: Any,
         dtype: Any = None,
-        is_leaf: bool = True,
-        track_gradient: bool = False,
-        parents: list[Tensor] | None = None,
-        op_name: str | None = None,
         *,
+        track_gradient: bool = False,
         backend: str | Backend | None = None,
     ) -> None:
-        """Normalize metadata and create independent array storage.
+        """Check the requested shape and number type, then copy the values.
 
         Parameters
         ----------
@@ -110,21 +105,12 @@ class Tensor:
             Tensor, array, or number to copy.
         dtype : DType or str or dtype, optional
             Number type, such as "float32".
-        is_leaf : bool, optional
-            Whether the tensor was created directly.
         track_gradient : bool, optional
             Whether to calculate gradients for this tensor.
-        parents : list[Tensor] or None, optional
-            Input tensors, or None for a tensor created directly.
-        op_name : str or None, optional
-            Operation name, or None for a tensor created directly.
         backend : str or Backend or None, optional
             Backend or registered name. Tensor inputs retain their owner when
             omitted; host inputs use the active factory default.
         """
-        if op_name is not None and is_leaf:
-            raise ValueError("An operation name cannot be assigned to a leaf")
-
         if backend is None and isinstance(value, Tensor):
             backend = value.backend
 
@@ -138,36 +124,37 @@ class Tensor:
             value = value._data
 
         self._data = self.backend.array(value, kind)
-        self._initialize_graph(is_leaf, track_gradient, parents, op_name)
+        self._initialize_graph(track_gradient)
+
+    @property
+    def parents(self) -> tuple[Tensor, ...] | None:
+        """Return the inputs recorded by the operation, if any."""
+        return (
+            self.backward_fn.inputs if self.backward_fn is not None else None
+        )
 
     def _initialize_graph(
         self,
-        is_leaf: bool,
         tracking: bool,
-        parents: list[Tensor] | None,
-        op_name: str | None,
+        op_name: str | None = None,
     ) -> None:
         """Set the tensor's tracking and gradient state.
 
         Parameters
         ----------
-        is_leaf : bool
-            Whether the tensor was created directly.
         tracking : bool
             Whether to calculate gradients for this tensor.
-        parents : list[Tensor] or None
-            Input tensors, or None for a tensor created directly.
         op_name : str or None
             Operation name, or None for a tensor created directly.
 
         Returns
         -------
         None
-            Set tracking, parents, gradient, and backward state.
+            Set tracking, gradient, and backward state.
         """
-        self.is_leaf = is_leaf
+        self._version = 0
+        self.is_leaf = op_name is None
         self.track_gradient = tracking
-        self.parents = parents
         self.op_name = op_name
         self.gradient = None
         self.backward_fn = None
@@ -180,7 +167,6 @@ class Tensor:
         backend: Backend,
         *,
         tracking: bool = False,
-        parents: list[Tensor] | None = None,
         op_name: str | None = None,
     ) -> Tensor:
         """Wrap an existing backend array without copying it.
@@ -193,8 +179,6 @@ class Tensor:
             Backend storing these values.
         tracking : bool, optional
             Whether to calculate gradients for this tensor.
-        parents : list[Tensor] or None, optional
-            Input tensors, or None for a tensor created directly.
         op_name : str or None, optional
             Operation name, or None for a tensor created directly.
 
@@ -205,15 +189,16 @@ class Tensor:
 
         Notes
         -----
-        The caller supplies an array that this tensor may safely use directly.
-        This method sets up tensor state; the operation chooses the gradient
-        rule separately.
+        The caller supplies a backend array that this tensor may safely use
+        directly. This internal constructor does not convert values or make
+        copies. Backends must normalize scalar results to their array storage
+        type. Public Tensor construction still copies and validates inputs.
+        The operation chooses the gradient rule separately.
         """
         result = cls.__new__(cls)
         result.backend = backend
-        kind = backend.dtype(data)
-        result._data = backend.array(data, kind, copy=False)
-        result._initialize_graph(op_name is None, tracking, parents, op_name)
+        result._data = data
+        result._initialize_graph(tracking, op_name)
         return result
 
     @property
@@ -270,7 +255,7 @@ class Tensor:
 
     @property
     def dtype(self) -> DType:
-        """Read dtype metadata from the actual backend array.
+        """Read the number type from the stored array.
 
         Returns
         -------
@@ -281,7 +266,7 @@ class Tensor:
 
     @property
     def shape(self) -> tuple[int, ...]:
-        """Read shape metadata without exporting values.
+        """Read the array shape without copying its values.
 
         Returns
         -------
@@ -292,7 +277,7 @@ class Tensor:
 
     @property
     def ndim(self) -> int:
-        """Return the number of logical dimensions.
+        """Return the number of dimensions.
 
         Returns
         -------
@@ -314,13 +299,12 @@ class Tensor:
 
     @property
     def value(self) -> Any:
-        """Expose the legacy writable NumPy view through explicit conversion.
+        """Return a separate NumPy array.
 
         Returns
         -------
         numpy.ndarray
-            Writable CPU view sharing this tensor's storage. Prefer assign for
-            portable updates.
+            Independent NumPy copy. Use assign to change this tensor.
         """
         return self.numpy()
 
@@ -358,23 +342,25 @@ class Tensor:
 
         if self.track_gradient and not dtype.floating:
             raise TypeError("Only floating-point tensors can track gradients")
+        if isinstance(values, Tensor):
+            values = _as_tensor(values, self.backend)._data
         data = self.backend.array(values, dtype)
 
         if dtype != self.dtype or self.backend.shape(data) != self.shape:
             self.gradient = None
 
         self._data = data
+        self._version += 1
 
     def numpy(self) -> Any:
-        """Explicitly expose a writable CPU NumPy view for compatibility.
+        """Return a NumPy copy of the stored values.
 
         Returns
         -------
         numpy.ndarray
-            Writable CPU view sharing this tensor's storage. In-place edits may
-            invalidate a saved backward computation.
+            Independent NumPy copy; editing it leaves this tensor unchanged.
         """
-        return self.backend.to_numpy(self._data)
+        return self.backend.to_numpy(self.backend.copy(self._data))
 
     def tolist(self) -> Any:
         """Export Python host values without requiring NumPy.
@@ -388,7 +374,7 @@ class Tensor:
         return self.backend.to_list(self._data)
 
     def to_backend(self, backend: str | Backend | None) -> Tensor:
-        """Explicitly copy values to an new tensor on another backend.
+        """Copy values to a new tensor on the selected backend.
 
         This host transfer deliberately stops the previous gradient graph.
 
@@ -405,7 +391,8 @@ class Tensor:
 
         Notes
         -----
-        Copy through Python values, keeping shape, dtype, and tracking choice.
+        Keep the shape, dtype, and tracking choice. The built-in CPU
+        backends can exchange arrays directly. Other backends use lists.
         The copy starts a new calculation history. Gradients cannot pass back
         to the original tensor.
 
@@ -416,7 +403,17 @@ class Tensor:
         >>> moved.is_leaf, moved.track_gradient, moved.tolist()
         (True, True, [4.0])
         """
-        result = Tensor(self.tolist(), dtype=self.dtype, backend=backend)
+        target = get_backend(backend)
+        if target is self.backend:
+            result = self.detach()
+        elif {self.backend.name, target.name} == {"numpy", "torch"}:
+            result = Tensor(
+                self.backend.to_numpy(self._data),
+                dtype=self.dtype,
+                backend=target,
+            )
+        else:
+            result = Tensor(self.tolist(), dtype=self.dtype, backend=target)
 
         if result.shape != self.shape:
             result = result.reshape(self.shape).detach()
@@ -425,7 +422,7 @@ class Tensor:
         return result
 
     def detach(self) -> Tensor:
-        """Copy values into an independent untracked leaf on the same backend.
+        """Copy values into a tensor that starts a new calculation history.
 
         Returns
         -------
@@ -448,7 +445,7 @@ class Tensor:
         return self._from_data(self.backend.copy(self._data), self.backend)
 
     def _cast(self, dtype: Any) -> Tensor:
-        """Return an untracked same-backend cast for gradient and state storage.
+        """Convert values for gradient storage without recording a calculation.
 
         Parameters
         ----------
@@ -516,6 +513,7 @@ class Tensor:
             )
 
         self.backend.assign(self._data, values._cast(self.dtype)._data)
+        self._version += 1
         return self
 
     def _check_writable(self) -> None:
@@ -537,42 +535,48 @@ class Tensor:
                 "Cannot modify a result after backward"
             )
 
-    def _accumulate_gradient(self, gradient: Tensor) -> None:
-        """Add a gradient contribution to this tensor.
+    def _accumulate_gradient(self, gradient: Any) -> None:
+        """Add an array contribution without recording tensor operations.
 
         Parameters
         ----------
-        gradient : Tensor
-            Gradient arriving from the result.
+        gradient : object
+            Backend array with this tensor's shape. Values are converted to
+            the receiving tensor's dtype before accumulation.
 
         Returns
         -------
         None
-            Add to this tensor's gradient in its dtype.
+            Store an independent first gradient or add to the existing one.
 
         Raises
         ------
         TypeError
-            If the receiving storage is not floating-point.
+            If this tensor is not floating-point.
         GradientShapeError
-            If the contribution shape does not match the receiving tensor.
+            If the array shape does not match this tensor.
         """
         if not self.dtype.floating:
             raise TypeError(
                 "Only floating-point tensors can receive gradients"
             )
-
-        if gradient.shape != self.shape:
+        shape = self.backend.shape(gradient)
+        if shape != self.shape:
             raise GradientShapeError(
-                f"Wrong gradient shape {gradient.shape} for {self.shape}"
+                f"Wrong gradient shape {shape} for {self.shape}"
             )
-
-        gradient = gradient._cast(self.dtype)
-
+        data = self.backend.array(gradient, self.dtype, copy=False)
         if self.gradient is None:
-            self.gradient = gradient.detach()
+            self.gradient = self._from_data(
+                self.backend.copy(data), self.backend
+            )
         else:
-            self.gradient.assign(self.gradient + gradient)
+            from toydiff.execution import execute
+
+            self.gradient._check_writable()
+            total = execute(self.backend, "add", self.gradient._data, data)
+            self.backend.assign(self.gradient._data, total)
+            self.gradient._version += 1
 
     def zero_grad(self, criterion: str = "none") -> None:
         """Clear a tracked gradient with either None or an explicit zero tensor.
@@ -617,9 +621,12 @@ class Tensor:
         if not self.track_gradient:
             raise ZeroGradientError("This tensor does not track gradients")
 
-        self.gradient = (
-            None if criterion == "none" else zeros_like(self, dtype=self.dtype)
-        )
+        if criterion == "none":
+            self.gradient = None
+        else:
+            from toydiff.ops import zeros_like
+
+            self.gradient = zeros_like(self)
 
     def backward(self, gradient: Any = None) -> None:
         """Accumulate first-order gradients using only backend-independent rules.
@@ -664,11 +671,12 @@ class Tensor:
                 "This tensor does not track gradients"
             )
 
-        gradient = (
-            ones_like(self, dtype=self.dtype)
-            if gradient is None
-            else _as_tensor(gradient, self.backend, dtype=self.dtype)
-        )
+        if gradient is None:
+            from toydiff.ops import ones_like
+
+            gradient = ones_like(self)
+        else:
+            gradient = _as_tensor(gradient, self.backend, dtype=self.dtype)
 
         if gradient.shape != self.shape:
             raise GradientShapeError(
@@ -680,7 +688,7 @@ class Tensor:
                 "Calling backward on a leaf tensor fills its gradient",
                 stacklevel=2,
             )
-            self._accumulate_gradient(gradient)
+            self._accumulate_gradient(gradient._data)
             return
 
         nodes: list[Tensor] = [
@@ -701,9 +709,11 @@ class Tensor:
 
         self.gradient = gradient._cast(self.dtype).detach()
 
-        for tensor in reversed(nodes):
-            tensor.backward_fn(tensor.gradient, tensor)
-            tensor.backward_called = True
+        # array rules read the validated values without recording new history
+        with no_grad():
+            for tensor in reversed(nodes):
+                tensor.backward_fn(tensor.gradient, tensor)
+                tensor.backward_called = True
 
     def _assignment_value(self, value: Any) -> Tensor:
         """Prepare values for assignment without truncating floats.
@@ -724,7 +734,11 @@ class Tensor:
         TypeError
             If floating-point values would be truncated into integer storage.
         """
-        dtype = self.dtype if _integral_values(value) else None
+        dtype = (
+            self.dtype
+            if self.dtype.floating or _integral_values(value)
+            else None
+        )
         result = _as_tensor(value, self.backend, dtype=dtype)
 
         if not self.dtype.floating and result.dtype.floating:
@@ -797,15 +811,15 @@ class Tensor:
 
         return bool(value)
 
-    def __iter__(self) -> Iterator[Any]:
-        """Retain the legacy explicit NumPy iteration interface.
+    def __iter__(self) -> Iterator[Tensor]:
+        """Iterate over slices along the first axis.
 
         Returns
         -------
         iterator
-            Iterator over the first dimension through a NumPy view.
+            Each slice keeps its backend and gradient history.
         """
-        return iter(self.numpy())
+        return (self[i] for i in range(len(self)))
 
     def __len__(self) -> int:
         """Return the leading dimension, rejecting unsized scalars.
@@ -833,6 +847,8 @@ class Tensor:
         Tensor
             Selected values, still connected to the input for gradients.
         """
+        from toydiff.ops import apply
+
         return apply("slice", self, key=self._index_key(key))
 
     def __setitem__(self, key: Any, value: Any) -> None:
@@ -860,10 +876,14 @@ class Tensor:
                 "The backend does not support indexed assignment"
             )
 
-        kernel(self._data, key, value._data)
+        # stage indexed writes because a backend may fail after a partial write
+        updated = self.backend.copy(self._data)
+        kernel(updated, key, value._data)
+        self.backend.assign(self._data, updated)
+        self._version += 1
 
     def __repr__(self) -> str:
-        """Describe metadata without forcing a host data transfer.
+        """Describe the tensor without converting its stored values.
 
         Returns
         -------
@@ -878,468 +898,168 @@ class Tensor:
         return f"Tensor(shape={self.shape}, dtype={self.dtype}, backend={self.backend.name}, {detail})"
 
     def __gt__(self, other: Any) -> Tensor:
-        """Compare values without tracking gradients.
+        """Compare values without tracking gradients."""
+        from toydiff.ops import apply
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-        """
         return apply("greater", self, other)
 
     def __ge__(self, other: Any) -> Tensor:
-        """Compare values without tracking gradients.
+        """Compare values without tracking gradients."""
+        from toydiff.ops import apply
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-        """
         return apply("greater_equal", self, other)
 
     def __lt__(self, other: Any) -> Tensor:
-        """Compare values without tracking gradients.
+        """Compare values without tracking gradients."""
+        from toydiff.ops import apply
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-        """
         return apply("less", self, other)
 
     def __le__(self, other: Any) -> Tensor:
-        """Compare values without tracking gradients.
+        """Compare values without tracking gradients."""
+        from toydiff.ops import apply
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-        """
         return apply("less_equal", self, other)
 
     def __neg__(self) -> Tensor:
-        """Return the differentiable negative.
+        """Return the differentiable negative. See
+        :func:`toydiff.ops.negative`."""
+        from toydiff.ops import negative
 
-        Returns
-        -------
-        Tensor
-            Operation result.
-
-        See Also
-        --------
-        toydiff.ops.negative : Operation semantics and gradient conventions.
-        """
         return negative(self)
 
     def __add__(self, other: Any) -> Tensor:
-        """Add a tensor or scalar.
+        """Add a tensor or scalar. See :func:`toydiff.ops.add`."""
+        from toydiff.ops import add
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-
-        See Also
-        --------
-        toydiff.ops.add : Operation semantics and gradient conventions.
-        """
         return add(self, other)
 
     def __radd__(self, other: Any) -> Tensor:
-        """Add a left-hand scalar or tensor.
+        """Add a left-hand scalar or tensor. See :func:`toydiff.ops.add`."""
+        from toydiff.ops import add
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-
-        See Also
-        --------
-        toydiff.ops.add : Operation semantics and gradient conventions.
-        """
         return add(other, self)
 
     def __sub__(self, other: Any) -> Tensor:
-        """Subtract a tensor or scalar.
+        """Subtract a tensor or scalar. See :func:`toydiff.ops.subtract`."""
+        from toydiff.ops import subtract
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-
-        See Also
-        --------
-        toydiff.ops.subtract : Operation semantics and gradient conventions.
-        """
         return subtract(self, other)
 
     def __rsub__(self, other: Any) -> Tensor:
-        """Subtract from a left-hand operand.
+        """Subtract from a left-hand operand. See
+        :func:`toydiff.ops.subtract`."""
+        from toydiff.ops import subtract
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-
-        See Also
-        --------
-        toydiff.ops.subtract : Operation semantics and gradient conventions.
-        """
         return subtract(other, self)
 
     def __mul__(self, other: Any) -> Tensor:
-        """Multiply elementwise.
+        """Multiply elementwise. See :func:`toydiff.ops.multiply`."""
+        from toydiff.ops import multiply
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-
-        See Also
-        --------
-        toydiff.ops.multiply : Operation semantics and gradient conventions.
-        """
         return multiply(self, other)
 
     def __rmul__(self, other: Any) -> Tensor:
-        """Multiply by a left-hand operand.
+        """Multiply by a left-hand operand. See
+        :func:`toydiff.ops.multiply`."""
+        from toydiff.ops import multiply
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-
-        See Also
-        --------
-        toydiff.ops.multiply : Operation semantics and gradient conventions.
-        """
         return multiply(other, self)
 
     def __truediv__(self, other: Any) -> Tensor:
-        """Divide by a tensor or scalar.
+        """Divide by a tensor or scalar. See :func:`toydiff.ops.divide`."""
+        from toydiff.ops import divide
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-
-        See Also
-        --------
-        toydiff.ops.divide : Operation semantics and gradient conventions.
-        """
         return divide(self, other)
 
     def __rtruediv__(self, other: Any) -> Tensor:
-        """Divide a left-hand operand by this tensor.
+        """Divide a left-hand operand by this tensor. See
+        :func:`toydiff.ops.divide`."""
+        from toydiff.ops import divide
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-
-        See Also
-        --------
-        toydiff.ops.divide : Operation semantics and gradient conventions.
-        """
         return divide(other, self)
 
     def __pow__(self, other: Any) -> Tensor:
-        """Raise values to a tensor or scalar exponent.
+        """Raise values to a tensor or scalar exponent. See
+        :func:`toydiff.ops.power`."""
+        from toydiff.ops import power
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-
-        See Also
-        --------
-        toydiff.ops.power : Operation semantics and gradient conventions.
-        """
         return power(self, other)
 
     def __rpow__(self, other: Any) -> Tensor:
-        """Raise a left-hand base to these exponents.
+        """Raise a left-hand base to these exponents. See
+        :func:`toydiff.ops.power`."""
+        from toydiff.ops import power
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-
-        See Also
-        --------
-        toydiff.ops.power : Operation semantics and gradient conventions.
-        """
         return power(other, self)
 
     def __matmul__(self, other: Any) -> Tensor:
-        """Multiply matrices with this operand on the left.
+        """Multiply matrices with this operand on the left. See
+        :func:`toydiff.ops.matmul`."""
+        from toydiff.ops import matmul
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-
-        See Also
-        --------
-        toydiff.ops.matmul : Operation semantics and gradient conventions.
-        """
         return matmul(self, other)
 
     def __rmatmul__(self, other: Any) -> Tensor:
-        """Multiply matrices with this operand on the right.
+        """Multiply matrices with this operand on the right. See
+        :func:`toydiff.ops.matmul`."""
+        from toydiff.ops import matmul
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-
-        See Also
-        --------
-        toydiff.ops.matmul : Operation semantics and gradient conventions.
-        """
         return matmul(other, self)
 
-    def matmul(self, other: Any, **kwargs: Any) -> Tensor:
-        """Return a vector, matrix, or batched matrix product.
+    def matmul(self, other: Any) -> Tensor:
+        """Return a vector, matrix, or batched matrix product. See
+        :func:`toydiff.ops.matmul`."""
+        from toydiff.ops import matmul
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-        **kwargs : object
-            Extra options passed to the backend function.
-
-        Returns
-        -------
-        Tensor
-            Vector dot product, matrix product, or broadcast batch of matrix
-            products. Two vectors yield a scalar.
-
-        See Also
-        --------
-        toydiff.ops.matmul : Operation semantics and gradient conventions.
-        """
-        return matmul(self, other, **kwargs)
+        return matmul(self, other)
 
     def maximum(self, other: Any) -> Tensor:
-        """Return elementwise maxima with shared exact-tie gradients.
+        """Return elementwise maxima with shared exact-tie gradients. See
+        :func:`toydiff.ops.maximum`."""
+        from toydiff.ops import maximum
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Larger values at each broadcast position, with promoted operand
-            dtype.
-
-        See Also
-        --------
-        toydiff.ops.maximum : Operation semantics and gradient conventions.
-        """
         return maximum(self, other)
 
     def minimum(self, other: Any) -> Tensor:
-        """Return elementwise minima with shared exact-tie gradients.
+        """Return elementwise minima with shared exact-tie gradients. See
+        :func:`toydiff.ops.minimum`."""
+        from toydiff.ops import minimum
 
-        Parameters
-        ----------
-        other : Tensor or array_like
-            Other operand; Tensor or compatible scalar or array-like constant.
-
-        Returns
-        -------
-        Tensor
-            Smaller values at each broadcast position, with promoted operand
-            dtype.
-
-        See Also
-        --------
-        toydiff.ops.minimum : Operation semantics and gradient conventions.
-        """
         return minimum(self, other)
 
     def sum(
         self,
         axis: int | tuple[int, ...] | None = None,
         keepdims: bool = False,
-        **kwargs: Any,
     ) -> Tensor:
-        """Sum over selected axes.
+        """Sum over selected axes. See :func:`toydiff.ops.sum`."""
+        from toydiff.ops import sum
 
-        Parameters
-        ----------
-        axis : int or tuple[int, ...] or None, optional
-            Dimensions to combine; None selects all.
-        keepdims : bool, optional
-            Keep combined dimensions with length one.
-        **kwargs : object
-            Extra options passed to the backend function.
-
-        Returns
-        -------
-        Tensor
-            Sums with selected dimensions removed or retained as ones. Integer
-            accumulation uses int64, or uint64 for unsigned inputs.
-
-        See Also
-        --------
-        toydiff.ops.sum : Operation semantics and gradient conventions.
-        """
-        return sum(self, axis=axis, keepdims=keepdims, **kwargs)
+        return sum(self, axis=axis, keepdims=keepdims)
 
     def mean(
         self, axis: int | tuple[int, ...] | None = None, keepdims: bool = False
     ) -> Tensor:
-        """Average over selected axes.
+        """Average over selected axes. See :func:`toydiff.ops.mean`."""
+        from toydiff.ops import mean
 
-        Parameters
-        ----------
-        axis : int or tuple[int, ...] or None, optional
-            Dimensions to combine; None selects all.
-        keepdims : bool, optional
-            Keep combined dimensions with length one.
-
-        Returns
-        -------
-        Tensor
-            Averages with selected dimensions removed or retained as ones.
-            Integer inputs are promoted to float64.
-
-        See Also
-        --------
-        toydiff.ops.mean : Operation semantics and gradient conventions.
-        """
         return mean(self, axis=axis, keepdims=keepdims)
 
     def max(
         self, axis: int | tuple[int, ...] | None = None, keepdims: bool = False
     ) -> Tensor:
-        """Reduce maxima over selected axes.
+        """Reduce maxima over selected axes. See :func:`toydiff.ops.max`."""
+        from toydiff.ops import max
 
-        Parameters
-        ----------
-        axis : int or tuple[int, ...] or None, optional
-            Dimensions to combine; None selects all.
-        keepdims : bool, optional
-            Keep combined dimensions with length one.
-
-        Returns
-        -------
-        Tensor
-            Largest value in each reduction group, with selected dimensions
-            removed or retained as ones.
-
-        See Also
-        --------
-        toydiff.ops.max : Operation semantics and gradient conventions.
-        """
         return max(self, axis=axis, keepdims=keepdims)
 
     def min(
         self, axis: int | tuple[int, ...] | None = None, keepdims: bool = False
     ) -> Tensor:
-        """Reduce minima over selected axes.
+        """Reduce minima over selected axes. See :func:`toydiff.ops.min`."""
+        from toydiff.ops import min
 
-        Parameters
-        ----------
-        axis : int or tuple[int, ...] or None, optional
-            Dimensions to combine; None selects all.
-        keepdims : bool, optional
-            Keep combined dimensions with length one.
-
-        Returns
-        -------
-        Tensor
-            Smallest value in each reduction group, with selected dimensions
-            removed or retained as ones.
-
-        See Also
-        --------
-        toydiff.ops.min : Operation semantics and gradient conventions.
-        """
         return min(self, axis=axis, keepdims=keepdims)
 
     def std(
@@ -1348,137 +1068,59 @@ class Tensor:
         ddof: int = 0,
         keepdims: bool = False,
     ) -> Tensor:
-        """Compute corrected standard deviation over selected axes.
+        """Compute corrected standard deviation over selected axes. See
+        :func:`toydiff.ops.std`."""
+        from toydiff.ops import std
 
-        Parameters
-        ----------
-        axis : int or tuple[int, ...] or None, optional
-            Dimensions to combine; None selects all.
-        ddof : int, optional
-            Correction subtracted from the sample count in the variance
-            divisor.
-        keepdims : bool, optional
-            Keep combined dimensions with length one.
-
-        Returns
-        -------
-        Tensor
-            Standard deviations with selected dimensions removed or retained as
-            ones. Integer inputs are promoted to float64.
-
-        See Also
-        --------
-        toydiff.ops.std : Operation semantics and gradient conventions.
-        """
         return std(self, axis=axis, ddof=ddof, keepdims=keepdims)
 
     def log(self) -> Tensor:
-        """Return the natural logarithm.
+        """Return the natural logarithm. See :func:`toydiff.ops.log`."""
+        from toydiff.ops import log
 
-        Returns
-        -------
-        Tensor
-            Natural logarithms with the input shape. Nonpositive real inputs
-            follow the backend domain conventions.
-
-        See Also
-        --------
-        toydiff.ops.log : Operation semantics and gradient conventions.
-        """
         return log(self)
 
     def exp(self) -> Tensor:
-        """Return the elementwise exponential.
+        """Return the elementwise exponential. See :func:`toydiff.ops.exp`."""
+        from toydiff.ops import exp
 
-        Returns
-        -------
-        Tensor
-            Elementwise exponential with the input shape; integer inputs are
-            promoted to float64.
-
-        See Also
-        --------
-        toydiff.ops.exp : Operation semantics and gradient conventions.
-        """
         return exp(self)
 
     def sigmoid(self) -> Tensor:
-        """Return the stable logistic sigmoid.
+        """Return the stable logistic sigmoid. See
+        :func:`toydiff.ops.sigmoid`."""
+        from toydiff.ops import sigmoid
 
-        Returns
-        -------
-        Tensor
-            Probabilities between zero and one with the input shape. Finite
-            extreme inputs use a stable evaluation.
-
-        See Also
-        --------
-        toydiff.ops.sigmoid : Operation semantics and gradient conventions.
-        """
         return sigmoid(self)
 
     def abs(self) -> Tensor:
-        """Return absolute values with signed backward contributions.
+        """Return absolute values with signed backward contributions. See
+        :func:`toydiff.ops.abs`."""
+        from toydiff.ops import abs
 
-        Returns
-        -------
-        Tensor
-            Nonnegative absolute values with the input shape and dtype.
-
-        See Also
-        --------
-        toydiff.ops.abs : Operation semantics and gradient conventions.
-        """
         return abs(self)
 
     def reshape(
         self, newshape: int | tuple[int, ...], order: str = "C"
     ) -> Tensor:
-        """Reshape values and gradients with matching traversal order.
+        """Reshape values and gradients with matching traversal order. See
+        :func:`toydiff.ops.reshape`."""
+        from toydiff.ops import reshape
 
-        Parameters
-        ----------
-        newshape : int or tuple[int, ...]
-            Output dimensions; one dimension may be -1 to infer its size.
-        order : str, optional
-            Traversal order: C for row-major, F for column-major, A for native
-            order.
-
-        Returns
-        -------
-        Tensor
-            Tensor with the requested shape and unchanged element count,
-            connected to the input gradient graph.
-
-        See Also
-        --------
-        toydiff.ops.reshape : Operation semantics and gradient conventions.
-        """
         return reshape(self, newshape, order=order)
 
     def copy(self) -> Tensor:
-        """Return an independent differentiable copy.
+        """Return an independent differentiable copy."""
+        from toydiff.ops import apply
 
-        Returns
-        -------
-        Tensor
-            Separate copy that still passes gradients to the original.
-        """
         return apply("copy", self)
 
     @property
     def T(self) -> Tensor:
-        """Reverse all axes with the inverse backward permutation.
+        """Reverse all axes with the inverse backward permutation. See
+        :func:`toydiff.ops.transpose`."""
+        from toydiff.ops import transpose
 
-        Returns
-        -------
-        Tensor
-            Tensor with all axes reversed, including batch axes.
-
-        See Also
-        --------
-        toydiff.ops.transpose : Operation semantics and gradient conventions.
-        """
         return transpose(self)
 
 
@@ -1543,217 +1185,3 @@ def _as_tensor(value: Any, backend: Backend, dtype: Any = None) -> Tensor:
         return value
 
     return Tensor(value, dtype=dtype, backend=backend)
-
-
-from toydiff.ops import (  # noqa: E402
-    _Node,
-    abs,
-    add,
-    apply,
-    cos,
-    cosh,
-    divide,
-    empty,
-    empty_like,
-    exp,
-    fma,
-    log,
-    matmul,
-    max,
-    maximum,
-    mean,
-    min,
-    minimum,
-    multiply,
-    negative,
-    ones,
-    ones_like,
-    power,
-    reshape,
-    sigmoid,
-    sign,
-    sin,
-    sinh,
-    std,
-    subtract,
-    sum,
-    tan,
-    transpose,
-    zeros,
-    zeros_like,
-)
-
-__all__ = [
-    "Tensor",
-    "abs",
-    "add",
-    "cos",
-    "cosh",
-    "divide",
-    "empty",
-    "empty_like",
-    "exp",
-    "fma",
-    "log",
-    "matmul",
-    "max",
-    "maximum",
-    "mean",
-    "min",
-    "minimum",
-    "multiply",
-    "negative",
-    "ones",
-    "ones_like",
-    "power",
-    "reshape",
-    "sigmoid",
-    "sign",
-    "sin",
-    "sinh",
-    "std",
-    "subtract",
-    "sum",
-    "tan",
-    "transpose",
-    "zeros",
-    "zeros_like",
-]
-
-
-class _OperationAdapter:
-    """Compatibility for direct operation inspection, outside ordinary operation
-    calls.
-
-    Parameters
-    ----------
-    *values : Tensor or array_like
-        Tensor operands or constants converted on the operand backend.
-    """
-
-    name: str
-    values: tuple[Any, ...]
-    out: Tensor | None
-
-    def __init__(self, *values: Any) -> None:
-        """Retain operands until the legacy runner executes them.
-
-        Parameters
-        ----------
-        *values : Tensor or array_like
-            Tensor operands or constants converted on the operand backend.
-        """
-        self.values = values
-        self.out = None
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Tensor:
-        """Delegate execution and all differentiation to the shared operation
-        runner.
-
-        Parameters
-        ----------
-        *args : object
-            Inputs passed to forward.
-        **kwargs : object
-            Extra options passed to the backend function.
-
-        Returns
-        -------
-        Tensor
-            Operation result.
-        """
-        self.out = apply(self.name, *self.values, **kwargs)
-        return self.out
-
-    def get_gradient(self) -> Tensor | None:
-        """Return the output gradient only after forward evaluation.
-
-        Returns
-        -------
-        Tensor or None
-            Result gradient, or None if backward has not filled it.
-
-        Raises
-        ------
-        ValueError
-            If forward evaluation has not produced an output.
-        """
-        if self.out is None:
-            raise ValueError("Run the forward computation first")
-
-        return self.out.gradient
-
-    def check_dtype_and_cast(self, value: Any, cast: bool = True) -> Tensor:
-        """Preserve legacy explicit cast validation.
-
-        Parameters
-        ----------
-        value : Tensor or array_like
-            Tensor, array, or number to copy.
-        cast : bool, optional
-            Allow converting non-Tensor inputs to tensors when True.
-
-        Returns
-        -------
-        Tensor
-            The tensor, or a new one if converting values is allowed.
-        """
-        if not isinstance(value, Tensor) and not cast:
-            raise TypeError("Operations require Tensor inputs")
-
-        return value if isinstance(value, Tensor) else Tensor(value)
-
-
-class Add(_OperationAdapter):
-    """Legacy backend; the mathematical rule lives in add."""
-
-    name = "add"
-
-
-class Sin(_OperationAdapter):
-    """Legacy backend; the mathematical rule lives in sin."""
-
-    name = "sin"
-
-
-class OperationRunner:
-    """Legacy operation entry point; normal tensor operations call apply.
-
-    Parameters
-    ----------
-    operation : type[_OperationAdapter]
-        Compatibility operation class to instantiate with the operands.
-    *values : Tensor or array_like
-        Tensor operands or constants converted on the operand backend.
-    """
-
-    def __init__(
-        self, operation: type[_OperationAdapter], *values: Any
-    ) -> None:
-        """Create the requested compatibility backend.
-
-        Parameters
-        ----------
-        operation : type[_OperationAdapter]
-            Compatibility operation class to instantiate with the operands.
-        *values : Tensor or array_like
-            Tensor operands or constants converted on the operand backend.
-        """
-        self.operation = operation(*values)
-
-    def run(self, *args: Any, **kwargs: Any) -> Tensor:
-        """Evaluate the backend without an additional gradient node.
-
-        Parameters
-        ----------
-        *args : object
-            Inputs passed to forward.
-        **kwargs : object
-            Extra options passed to the backend function.
-
-        Returns
-        -------
-        Tensor
-            Result from the operation.
-        """
-        return self.operation(*args, **kwargs)

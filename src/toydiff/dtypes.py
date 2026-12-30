@@ -7,7 +7,7 @@ from typing import Any
 
 
 class DType(StrEnum):
-    """Portable dtype names; backend libraries translate them at their edge."""
+    """Number types shared by all backends."""
 
     bool = "bool"
     uint8 = "uint8"
@@ -36,7 +36,7 @@ class DType(StrEnum):
 
 
 def as_dtype(value: Any) -> DType:
-    """Normalize a portable name or a library dtype without importing it.
+    """Read a number type from its name or a library dtype.
 
     Parameters
     ----------
@@ -81,7 +81,7 @@ def as_dtype(value: Any) -> DType:
 
 
 def promote(left: Any, right: Any) -> DType:
-    """Promote strong tensor operands consistently across implementations.
+    """Choose a shared number type for two tensors.
 
     Parameters
     ----------

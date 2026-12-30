@@ -1,4 +1,4 @@
-"""Small helpers for comparing independent Toydiff and PyTorch graphs."""
+"""Small helpers for comparing independent toydiff and PyTorch graphs."""
 
 import numpy as np
 import torch

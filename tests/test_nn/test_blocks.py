@@ -16,11 +16,11 @@ def test_linear_forward_and_backward(bias, shape):
     actual = Linear(3, 2, bias=bias)
     expected = torch.nn.Linear(3, 2, bias=bias)
     weights = np.array([[0.2, -0.4, 0.6], [0.5, 0.1, -0.3]], dtype=np.float32)
-    actual.weights.value[:] = weights
+    actual.weights.assign(weights)
     with torch.no_grad():
         expected.weight.copy_(torch.tensor(weights))
         if bias:
-            actual.bias.value[:] = [0.1, -0.2]
+            actual.bias.assign([0.1, -0.2])
             expected.bias.copy_(torch.tensor([0.1, -0.2]))
     data = np.random.default_rng(42).normal(size=shape)
     leaf, reference = tensor_pair(data)
