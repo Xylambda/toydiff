@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.png" width="700">
+  <img src="assets/logo.png" width="500">
 </p>
 
 toydiff is a small Python library for learning how automatic differentiation
